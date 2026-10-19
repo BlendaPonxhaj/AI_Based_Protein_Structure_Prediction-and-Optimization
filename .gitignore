@@ -1,0 +1,21 @@
+
+# Python cache
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+
+# Virtual environments
+.venv/
+venv/
+env/
+
+# Testing cache
+.pytest_cache/
+.coverage
+
+# Editor and operating system
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
