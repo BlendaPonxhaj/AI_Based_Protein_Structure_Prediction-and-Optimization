@@ -1,4 +1,3 @@
-
 # Python cache
 __pycache__/
 *.pyc
@@ -19,3 +18,14 @@ env/
 .idea/
 .DS_Store
 Thumbs.db
+
+# C++ compiled binaries
+*.exe
+*.o
+*.obj
+*.dll
+*.so
+*.out
+
+# Environment variables
+.env

@@ -1,0 +1,5 @@
+length,energy,upper_bound_contacts,peak_python_allocations_mb,measured_seconds_with_profiler,generated_partial_states,beam_prune_rate
+10,-3,6,2.085,0.5013,18080,0.4933
+20,-9,11,3.409,0.5262,19232,0.568
+30,-12,13,2.521,0.7733,27616,0.5902
+40,-16,17,4.114,0.8311,39616,0.5925
