@@ -16,6 +16,31 @@
 using namespace std;
 using Clock = chrono::steady_clock;
 
+// MINWALK-inspired area bound for H and HPH singlets.
+static int minwalk_area_bound(const string& seq) {
+    int h = 0, hh = 0, ps = 0;
+
+    for (int i = 0; i < int(seq.size()); ++i) {
+        h += seq[i] == 'H';
+
+        if (i > 0 && seq[i-1] == 'H' && seq[i] == 'H')
+            ++hh;
+
+        if (i > 0 && i+1 < int(seq.size()) &&
+            seq[i-1] == 'H' &&
+            seq[i] == 'P' &&
+            seq[i+1] == 'H')
+            ++ps;
+    }
+
+    int root = 0;
+
+    while (root * root < 4 * (h + ps))
+        ++root;
+
+    return max(0, 2*h - hh - root);
+}
+
 struct Counts {
     uint64_t expanded=0, generated=0, valid=0, overlap=0;
     uint64_t symmetry=0, trapped=0, bounded=0, beam=0;
@@ -70,9 +95,33 @@ struct SparseBits {
     }
 };
 
+// Projection-based geometric bound.
+struct BeamCoreProjection {
+
+    SparseBits rows, cols;
+
+    int r = 0;
+    int c = 0;
+
+    void add(int x, int y) {
+
+        if (!rows.has(y)) {
+            rows.set(y);
+            ++r;
+        }
+
+        if (!cols.has(x)) {
+            cols.set(x);
+            ++c;
+        }
+    }
+};
+
 struct State {
     vector<int> coords;
     SparseBits occupied, hydrophobic;
+
+    BeamCoreProjection core;
     int contacts=0, open_even=0, open_odd=0;
     int hc=0, hx=0, hy=0, hs=0;
     bool turned=false;
@@ -172,6 +221,100 @@ struct Search {
     int best_contacts=0, restarts=0, complete=0;
     bool warm_used=false;
 
+    bool use_beam_core=false;
+
+    vector<unsigned char> core_selected;
+    vector<int> core_semi;
+
+    int core_area=0;
+    int core_base=0;
+
+    void enable_beam_core() {
+
+        use_beam_core=true;
+
+        core_selected.assign(n, 0);
+
+        int h=0;
+        int hh=0;
+
+        for (int i=0; i<n; ++i) {
+
+            bool singlet =
+                i>0 &&
+                i+1<n &&
+                seq[i]=='P' &&
+                seq[i-1]=='H' &&
+                seq[i+1]=='H';
+
+            core_selected[i] =
+                seq[i]=='H' || singlet;
+
+            core_area += core_selected[i];
+
+            h += seq[i]=='H';
+
+            hh +=
+                i>0 &&
+                seq[i]=='H' &&
+                seq[i-1]=='H';
+        }
+
+        core_base=2*h-hh;
+
+        int d=core_area+1;
+
+        core_semi.assign(
+            d*d,
+            2*core_area+1
+        );
+
+        // Dynamic programming table.
+
+        for (int r=core_area; r>=0; --r) {
+
+            for (int c=core_area; c>=0; --c) {
+
+                int& v=core_semi[r*d+c];
+
+                if (r*c>=core_area)
+                    v=r+c;
+
+                if (r<core_area)
+                    v=min(
+                        v,
+                        core_semi[(r+1)*d+c]
+                    );
+
+                if (c<core_area)
+                    v=min(
+                        v,
+                        core_semi[r*d+c+1]
+                    );
+            }
+        }
+    }
+
+    int beam_core_upper(
+        const State& s,
+        int i,
+        int q
+    ) const {
+
+        int r=s.core.r;
+        int c=s.core.c;
+
+        if (core_selected[i]) {
+
+            r += !s.core.rows.has(q/side);
+
+            c += !s.core.cols.has(q%side);
+        }
+
+        return core_base
+            - core_semi[r*(core_area+1)+c];
+    }
+
     Search(
         string s,
         uint64_t seed,
@@ -268,6 +411,9 @@ struct Search {
         for(int i=0;i<int(s.coords.size());++i) {
             int p=s.coords[i];
             set(s.occupied,p);
+
+            if (use_beam_core && core_selected[i])
+                s.core.add(p%side,p/side);
 
             if(seq[i]=='H') {
                 set(s.hydrophobic,p);
@@ -396,6 +542,12 @@ struct Search {
                             })
                         );
 
+                        if (use_beam_core)
+                            upper=min(
+                                upper,
+                                beam_core_upper(s,i,q)
+                            );
+
                         if(upper<=best_contacts) {
                             ++counts.bounded;
                             continue;
@@ -490,6 +642,17 @@ struct Search {
 
                 child.coords.push_back(c.pos);
                 set(child.occupied,c.pos);
+
+                if (
+                    use_beam_core &&
+                    bounded &&
+                    core_selected[i]
+                ) {
+                    child.core.add(
+                        c.pos%side,
+                        c.pos/side
+                    );
+                }
 
                 if(is_h)
                     set(child.hydrophobic,c.pos);
@@ -610,6 +773,196 @@ struct Search {
 using namespace std;
 using Clock = chrono::steady_clock;
 
+// MINWALK-inspired geometric bound.
+struct CoreBound {
+
+    vector<unsigned char> selected;
+
+    vector<uint64_t> row_a, row_p;
+    vector<uint64_t> col_a, col_p;
+
+    vector<int> semi;
+
+    int side = 0;
+    int area = 0;
+    int base = 0;
+
+    int rows = 0;
+    int cols = 0;
+    int splits = 0;
+
+    // Count mandatory runs separated by fixed
+    // excluded polar residues.
+
+    static int runs(uint64_t a, uint64_t p) {
+
+        int count = 0;
+
+        while (a) {
+
+            ++count;
+
+            uint64_t first =
+                a & (uint64_t(0) - a);
+
+            uint64_t after =
+                p & ~(first - 1);
+
+            if (!after)
+                break;
+
+            uint64_t barrier =
+                after & (uint64_t(0) - after);
+
+            a &= ~(barrier - 1);
+        }
+
+        return count;
+    }
+
+    // Initialize the geometric representation.
+
+    void init(const string& seq, int grid_side) {
+
+        side = grid_side;
+
+        if (side > 64)
+            throw runtime_error(
+                "Core grid too wide"
+            );
+
+        int n = int(seq.size());
+
+        int h = 0;
+        int hh = 0;
+
+        selected.assign(n, 0);
+
+        area = rows = cols = splits = 0;
+
+        for (int i = 0; i < n; ++i) {
+
+            bool singlet =
+                i > 0 &&
+                i + 1 < n &&
+                seq[i] == 'P' &&
+                seq[i-1] == 'H' &&
+                seq[i+1] == 'H';
+
+            selected[i] =
+                seq[i] == 'H' || singlet;
+
+            area += selected[i];
+
+            h += seq[i] == 'H';
+
+            hh +=
+                i > 0 &&
+                seq[i-1] == 'H' &&
+                seq[i] == 'H';
+        }
+
+        base = 2*h - hh;
+
+        row_a.assign(side, 0);
+        row_p.assign(side, 0);
+
+        col_a.assign(side, 0);
+        col_p.assign(side, 0);
+
+        // Precompute the minimum possible
+        // row + column count satisfying r*c >= area.
+
+        int d = area + 1;
+
+        semi.assign(d*d, 2*area + 1);
+
+        for (int r = area; r >= 0; --r) {
+
+            for (int c = area; c >= 0; --c) {
+
+                int& v = semi[r*d+c];
+
+                if (r*c >= area)
+                    v = r+c;
+
+                if (r < area)
+                    v = min(
+                        v,
+                        semi[(r+1)*d+c]
+                    );
+
+                if (c < area)
+                    v = min(
+                        v,
+                        semi[r*d+c+1]
+                    );
+            }
+        }
+    }
+
+    // Incrementally update one row or column.
+
+    void toggle_line(
+        uint64_t& a,
+        uint64_t& p,
+        uint64_t bit,
+        bool member,
+        int& lines
+    ) {
+
+        int before = a != 0;
+
+        int old = runs(a, p) - before;
+
+        if (member)
+            a ^= bit;
+        else
+            p ^= bit;
+
+        int after = a != 0;
+
+        lines += after - before;
+
+        splits +=
+            runs(a, p) - after - old;
+    }
+
+    // Apply placement or undo placement.
+    // XOR allows reversible DFS updates.
+
+    void toggle(int i, int q) {
+
+        int x = q % side;
+        int y = q / side;
+
+        toggle_line(
+            row_a[y],
+            row_p[y],
+            uint64_t(1) << x,
+            selected[i],
+            rows
+        );
+
+        toggle_line(
+            col_a[x],
+            col_p[x],
+            uint64_t(1) << y,
+            selected[i],
+            cols
+        );
+    }
+
+    // Constant-time lookup of the geometric bound.
+
+    int upper() const {
+
+        return base
+            - semi[rows*(area+1)+cols]
+            - splits;
+    }
+};
+
 struct Exact {
 
     string seq;
@@ -619,6 +972,14 @@ struct Exact {
     int best = 0;
 
     vector<unsigned char> grid;
+
+    bool use_exposed = false;
+    bool use_core = false;
+    CoreBound core;
+
+    vector<unsigned char> exposure;
+
+    int sites[2][5] = {};
 
     vector<int> path;
     vector<int> best_path;
@@ -742,6 +1103,106 @@ struct Exact {
         ).count();
     }
 
+    int site_parity(int q) const {
+        return (q % side + q / side) & 1;
+    }
+
+    void add_exposure(int q, int delta) {
+
+        int old = exposure[q];
+
+        if (old)
+            --sites[site_parity(q)][old];
+
+        exposure[q] = old + delta;
+
+        if (exposure[q])
+            ++sites[site_parity(q)][exposure[q]];
+    }
+
+    void init_exposed() {
+
+        exposure.assign(grid.size(), 0);
+
+        for (int j = 0; j < 2; ++j) {
+
+            int q = path[j];
+
+            if (grid[q] != 2)
+                continue;
+
+            for (int d : {1, -1, side, -side}) {
+
+                if (!grid[q + d])
+                    add_exposure(q + d, 1);
+            }
+        }
+    }
+
+    void place_exposed(int q, bool h) {
+
+        if (exposure[q])
+            --sites[site_parity(q)][exposure[q]];
+
+        grid[q] = h ? 2 : 1;
+
+        if (h) {
+
+            for (int d : {1, -1, side, -side}) {
+
+                if (!grid[q + d])
+                    add_exposure(q + d, 1);
+            }
+        }
+    }
+
+    void unplace_exposed(int q, bool h) {
+
+        if (h) {
+
+            for (int d : {1, -1, side, -side}) {
+
+                if (!grid[q + d])
+                    add_exposure(q + d, -1);
+            }
+        }
+
+        grid[q] = 0;
+
+        if (exposure[q])
+            ++sites[site_parity(q)][exposure[q]];
+    }
+
+    int exposed_capacity(int i, int p) const {
+
+        int cap = p
+            ? odd_suffix[i]
+            : even_suffix[i];
+
+        int left = cap / 2;
+
+        bool terminal = cap % 2;
+
+        int value = 0;
+
+        for (int w = 4; w >= 1 && left > 0; --w) {
+
+            int take = min(left, sites[p][w]);
+
+            value += take * min(w, 2);
+
+            if (terminal && take && w >= 3) {
+
+                ++value;
+                terminal = false;
+            }
+
+            left -= take;
+        }
+
+        return value;
+    }
+
     void dfs(
         int i,
         int contacts,
@@ -749,6 +1210,18 @@ struct Exact {
         int oo,
         bool turned
     ) {
+
+        if (use_exposed && i == 2)
+            init_exposed();
+
+        if (use_core && i == 2) {
+
+            core.init(seq, side);
+
+            core.toggle(0, path[0]);
+
+            core.toggle(1, path[1]);
+        }
 
         ++nodes;
         ++profile.exact.nodes;
@@ -791,6 +1264,20 @@ struct Exact {
                 oo + b
             })
         );
+
+        if (use_exposed) {
+
+            ub = min(
+                ub,
+                contacts + min(
+                    a + exposed_capacity(i, 1),
+                    b + exposed_capacity(i, 0)
+                )
+            );
+        }
+
+        if (use_core)
+            ub = min(ub, core.upper());
 
         if (ub <= best) {
             ++pruned;
@@ -908,7 +1395,13 @@ struct Exact {
 
             // Place residue.
             path[i] = m.p;
-            grid[m.p] = h ? 2 : 1;
+            if (use_exposed)
+                place_exposed(m.p, h);
+            else
+                grid[m.p] = h ? 2 : 1;
+
+            if (use_core)
+                core.toggle(i, m.p);
 
             dfs(
                 i + 1,
@@ -918,8 +1411,14 @@ struct Exact {
                 turned || m.y != 0
             );
 
+            if (use_core)
+                core.toggle(i, m.p);
+
             // Backtracking.
-            grid[m.p] = 0;
+            if (use_exposed)
+                unplace_exposed(m.p, h);
+            else
+                grid[m.p] = 0;
 
             if (
                 timed_out ||
@@ -995,7 +1494,7 @@ struct Exact {
 
 
 
-int run_short(int argc, char** argv) {
+int run_short(int argc, char** argv, bool use_minwalk = false, bool use_exposed = false, bool use_core = false) {
 
     try {
 
@@ -1046,6 +1545,15 @@ int run_short(int argc, char** argv) {
 
         int certified_ub = parity;
 
+        if (use_minwalk) {
+            certified_ub = min(
+                parity,
+                minwalk_area_bound(seq)
+            );
+
+            beam.bound = certified_ub;
+        }
+
         uint64_t exact_nodes = 0;
 
         // Long sequences: original Sparse Beam.
@@ -1084,6 +1592,16 @@ int run_short(int argc, char** argv) {
                     seq,
                     exact_end - beam.elapsed()
                 );
+
+                if (use_minwalk) {
+                    ex.upper = min(
+                        ex.upper,
+                        certified_ub
+                    );
+                }
+
+                ex.use_exposed = use_exposed;
+                ex.use_core = use_core;
 
                 // Reuse Sparse solution as incumbent.
                 ex.best = beam.best_contacts;
@@ -1164,6 +1682,9 @@ int run_short(int argc, char** argv) {
                 }
             }
 
+            if (use_minwalk)
+                beam.bound = certified_ub;
+
             // PHASE 3: Continue heuristic search
             // with the remaining shared time.
             beam.deadline_s = budget;
@@ -1188,6 +1709,9 @@ int run_short(int argc, char** argv) {
                 "Certified upper bound violated"
             );
         }
+
+        if (use_minwalk)
+            beam.bound = parity;
 
         beam.output();
 
@@ -1234,6 +1758,7 @@ struct Tempering {
     vector<int> seen, index;
 
     int stamp = 0;
+    bool use_delta = false;
 
     mt19937_64 rng;
 
@@ -1272,6 +1797,11 @@ struct Tempering {
         const vector<int>& p,
         int q
     ) const {
+
+        if (use_delta) {
+            return inside_grid(q)
+                && seen[q] != stamp;
+        }
 
         return find(
             p.begin(),
@@ -1363,6 +1893,153 @@ struct Tempering {
         return score;
     }
 
+
+    // Occupancy of the currently active replica.
+    void rebuild_occupancy(const vector<int>& p) {
+        if (++stamp == 2147483647) {
+            fill(seen.begin(), seen.end(), 0);
+            stamp = 1;
+        }
+
+        for (int i = 0; i < n; ++i) {
+            seen[p[i]] = stamp;
+            index[p[i]] = i;
+        }
+    }
+
+    bool inside_grid(int q) const {
+        return q >= side
+            && q < side * (side - 1)
+            && q % side != 0
+            && q % side != side - 1;
+    }
+
+    // Count every affected contact exactly once.
+    int affected_contacts(
+        const vector<int>& p,
+        const vector<int>& old,
+        const vector<int>& candidate,
+        const vector<int>& moved
+    ) const {
+
+        int count = 0;
+
+        for (int i : moved) {
+
+            if (seq[i] != 'H')
+                continue;
+
+            for (int d = 0; d < 4; ++d) {
+
+                int q = p[i] + direction(d);
+
+                if (seen[q] != stamp)
+                    continue;
+
+                int j = index[q];
+
+                if (seq[j] != 'H' || abs(i - j) <= 1)
+                    continue;
+
+                if (j < i && old[j] != candidate[j])
+                    continue;
+
+                ++count;
+            }
+        }
+
+        return count;
+    }
+
+    // Restore occupancy after rejected proposals.
+    void rollback_delta(
+        const vector<int>& old,
+        const vector<int>& candidate,
+        const vector<int>& moved
+    ) {
+
+        for (int i : moved) {
+
+            int q = candidate[i];
+
+            if (seen[q] == stamp && index[q] == i)
+                seen[q] = 0;
+        }
+
+        for (int i : moved) {
+
+            seen[old[i]] = stamp;
+
+            index[old[i]] = i;
+        }
+    }
+
+    // Incremental contact evaluation.
+    int evaluate_delta(
+        const vector<int>& old,
+        const vector<int>& candidate,
+        int old_score,
+        const vector<int>& moved
+    ) {
+
+        for (int i : moved) {
+
+            int q = candidate[i];
+
+            if (!inside_grid(q))
+                return -1;
+
+            if (
+                i > 0 &&
+                !adjacent(q, candidate[i - 1])
+            )
+                return -1;
+
+            if (
+                i + 1 < n &&
+                !adjacent(q, candidate[i + 1])
+            )
+                return -1;
+        }
+
+        int lost = affected_contacts(
+            old,
+            old,
+            candidate,
+            moved
+        );
+
+        for (int i : moved)
+            seen[old[i]] = 0;
+
+        for (int i : moved) {
+
+            int q = candidate[i];
+
+            if (seen[q] == stamp) {
+
+                rollback_delta(
+                    old,
+                    candidate,
+                    moved
+                );
+
+                return -1;
+            }
+
+            seen[q] = stamp;
+
+            index[q] = i;
+        }
+
+        return old_score - lost
+            + affected_contacts(
+                candidate,
+                old,
+                candidate,
+                moved
+            );
+    }
 
     bool inside(int i) const {
 
@@ -1544,6 +2221,8 @@ struct Tempering {
 
         vector<int> start(n);
         vector<int> q(n);
+        vector<int> moved;
+        moved.reserve(n);
 
         int bx = beam.xof(beam.best[0]);
         int by = beam.yof(beam.best[0]);
@@ -1583,6 +2262,9 @@ struct Tempering {
 
             for (int k = 0; k < R; ++k) {
 
+                if (use_delta)
+                    rebuild_occupancy(r[k].p);
+
                 for (
                     int step = 0;
                     step < 16;
@@ -1613,9 +2295,43 @@ struct Tempering {
                         continue;
                     }
 
-                    int c = evaluate(q);
+                    bool incremental = false;
+
+                    int c;
+
+                    if (use_delta) {
+
+                        moved.clear();
+
+                        for (int i = 0; i < n; ++i) {
+
+                            if (q[i] != r[k].p[i])
+                                moved.push_back(i);
+                        }
+
+                        incremental =
+                            q[0] == r[k].p[0]
+                            && moved.size() <= size_t(n / 2);
+                    }
+
+                    if (incremental) {
+
+                        c = evaluate_delta(
+                            r[k].p,
+                            q,
+                            r[k].contacts,
+                            moved
+                        );
+
+                    } else {
+
+                        c = evaluate(q);
+                    }
 
                     if (c < 0) {
+
+                        if (use_delta && !incremental)
+                            rebuild_occupancy(r[k].p);
                         ++profile.remc_invalid;
                         continue;
                     }
@@ -1638,6 +2354,17 @@ struct Tempering {
                         r[k].contacts = c;
 
                         ++accepted;
+
+                    } else if (use_delta) {
+
+                        if (incremental)
+                            rollback_delta(
+                                r[k].p,
+                                q,
+                                moved
+                            );
+                        else
+                            rebuild_occupancy(r[k].p);
                     }
 
                     // Preserve global best solution.
@@ -2081,7 +2808,7 @@ void run_anchored(
 
 
 
-int run_long(int argc, char** argv) {
+int run_long(int argc, char** argv, bool use_minwalk = false, bool use_beam_core = false, bool use_adaptive = false, bool use_incremental = false) {
 
     try {
 
@@ -2164,20 +2891,89 @@ int run_long(int argc, char** argv) {
         int geometric_bound =
             2 * h - root - backbone_hh;
 
-        const int tight_bound = min(
+        int tight_bound = min(
             parity_bound,
             geometric_bound
         );
 
+        if (use_minwalk) {
+            tight_bound = min(
+                tight_bound,
+                minwalk_area_bound(seq)
+            );
+        }
+
         // Stronger bound for pruning and early stopping.
         beam.bound = tight_bound;
 
-        beam.run(
-            width,
-            restarts,
-            true,
-            seed
-        );
+        if (use_beam_core)
+            beam.enable_beam_core();
+
+        if (!use_adaptive) {
+
+            beam.run(
+                width,
+                restarts,
+                true,
+                seed
+            );
+
+        } else if (beam.best_contacts < tight_bound) {
+
+            // Absolute deadlines relative
+            // to beam.start.
+
+            const bool long_protein =
+                beam.n > 64;
+
+            const double probe_share =
+                long_protein ? .35 : .15;
+
+            beam.deadline_s =
+                budget * probe_share;
+
+            beam.run(
+                width,
+                restarts,
+                true,
+                seed
+            );
+
+            const int gap = max(
+                0,
+                tight_bound - beam.best_contacts
+            );
+
+            if (gap > 0) {
+
+                double beam_share;
+
+                if (long_protein) {
+
+                    beam_share =
+                        gap <= 2 ? .45 :
+                        gap <= 5 ? .60 :
+                                   .70;
+
+                } else {
+
+                    beam_share =
+                        gap <= 2 ? .20 :
+                        gap <= 5 ? .25 :
+                                   .30;
+                }
+
+                beam.deadline_s =
+                    budget * beam_share;
+
+                beam.run(
+                    width,
+                    restarts,
+                    false,
+                    seed
+                );
+            }
+        }
 
         // Phase 2: Replica Exchange.
 
@@ -2185,6 +2981,7 @@ int run_long(int argc, char** argv) {
             seq,
             seed ^ 0x9e3779b97f4a7c15ULL
         );
+        mc.use_delta = use_incremental;
 
         
         run_anchored(
@@ -2242,7 +3039,7 @@ int run_long(int argc, char** argv) {
 
 
 
-int solver_main(int argc, char** argv) {
+int solver_main(int argc, char** argv, bool use_minwalk = false, bool use_exposed = false, bool use_core = false, bool use_beam_core = false, bool use_adaptive = false, bool use_incremental = false) {
 
     if (argc != 6) {
 
@@ -2260,7 +3057,7 @@ int solver_main(int argc, char** argv) {
     // Sparse Beam + Exact DFS + B&B.
 
     if (n <= 30) {
-        return run_short(argc, argv);
+        return run_short(argc, argv, use_minwalk, use_exposed, use_core);
     }
 
     // Medium proteins: 20% Beam, 80% REMC.
@@ -2283,7 +3080,11 @@ int solver_main(int argc, char** argv) {
         nullptr
     };
 
-    return run_long(7, args);
+    return run_long(
+        7,
+        args,
+        use_minwalk,
+        use_beam_core, use_adaptive, use_incremental);
 }
 
 

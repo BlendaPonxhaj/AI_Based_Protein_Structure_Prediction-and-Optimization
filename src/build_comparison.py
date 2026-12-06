@@ -47,7 +47,7 @@ int comparison_main(int argc, char** argv) {
 
         // Run the complete hybrid algorithm.
 
-        if (mode == "AHPFO") {
+        if (mode == "AHPFO" || mode == "AHPFO_MW_BOUND" || mode == "AHPFO_MW_EXPOSED" || mode == "AHPFO_MW_CORE" || ((mode == "AHPFO_MW_BEAM" || mode == "AHPFO_MW_INCREMENTAL") || mode == "AHPFO_MW_ADAPTIVE")) {
 
             char* args[] = {
                 argv[0],
@@ -59,7 +59,7 @@ int comparison_main(int argc, char** argv) {
                 nullptr
             };
 
-            return solver_main(6, args);
+            return solver_main(6, args, mode != "AHPFO", mode == "AHPFO_MW_EXPOSED" || mode == "AHPFO_MW_CORE" || ((mode == "AHPFO_MW_BEAM" || mode == "AHPFO_MW_INCREMENTAL") || mode == "AHPFO_MW_ADAPTIVE"), mode == "AHPFO_MW_CORE" || ((mode == "AHPFO_MW_BEAM" || mode == "AHPFO_MW_INCREMENTAL") || mode == "AHPFO_MW_ADAPTIVE"), ((mode == "AHPFO_MW_BEAM" || mode == "AHPFO_MW_INCREMENTAL") || mode == "AHPFO_MW_ADAPTIVE"), mode == "AHPFO_MW_ADAPTIVE", mode == "AHPFO_MW_INCREMENTAL");
         }
 
         Search beam(

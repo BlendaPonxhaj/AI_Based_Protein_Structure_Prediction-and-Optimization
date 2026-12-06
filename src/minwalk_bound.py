@@ -7,6 +7,11 @@ This implements the proven upper bound, not full MINWALK.
 
 from math import isqrt
 
+
+def ceil_sqrt(value: int) -> int:
+    root = isqrt(value)
+    return root + (root * root != value)
+
 from src.algorithms.beam_search import contact_upper_bound
 
 
@@ -29,12 +34,12 @@ def minwalk_upper_bound(sequence: str) -> int:
         for i in range(1, len(sequence) - 1)
     )
 
-    # Exact integer equivalent of floor(2 * sqrt(A)).
+    # Exact integer equivalent of ceil(2 * sqrt(A)).
     area_bound = max(
         0,
         2 * m
         - hh_bonds
-        - isqrt(4 * (m + p_singlets))
+        - ceil_sqrt(4 * (m + p_singlets))
     )
 
     parity_bound = contact_upper_bound(sequence)
@@ -62,7 +67,7 @@ def bound_details(sequence: str) -> dict:
         0,
         2 * m
         - hh_bonds
-        - isqrt(4 * (m + p_singlets))
+        - ceil_sqrt(4 * (m + p_singlets))
     )
 
     return {

@@ -49,6 +49,12 @@ RESULTS = ROOT / "results" / "optimized"
 
 ALGORITHMS = {
     "AHPFO": "AHPFO Anchored",
+    "AHPFO_MW_BOUND": "AHPFO + MINWALK Bound",
+    "AHPFO_MW_EXPOSED": "AHPFO + MINWALK Exposed Sites",
+    "AHPFO_MW_CORE": "AHPFO + MINWALK H-Core",
+    "AHPFO_MW_BEAM": "AHPFO + MINWALK Sparse Beam",
+    "AHPFO_MW_ADAPTIVE": "AHPFO + MINWALK Adaptive",
+    "AHPFO_MW_INCREMENTAL": "AHPFO + MINWALK Incremental",
     "BEAM": "Sparse Beam Search",
     "EXACT": "Exact DFS + Branch-and-Bound",
     "REMC": "Replica Exchange Monte Carlo"
