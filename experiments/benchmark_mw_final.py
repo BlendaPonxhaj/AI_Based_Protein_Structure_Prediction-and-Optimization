@@ -10,7 +10,7 @@ from collections import defaultdict
 from src.algorithms.ahpfo import run, METHODS
 from experiments.benchmark_literature import CASES
 from src.minwalk_bound import minwalk_upper_bound
-from src.validation import is_valid
+from src.protein import is_valid
 from src.energy import energy
 
 

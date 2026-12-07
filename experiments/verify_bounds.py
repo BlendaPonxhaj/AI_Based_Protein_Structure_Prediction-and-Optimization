@@ -8,7 +8,7 @@ NATIVE = ROOT / "src/native"
 
 HARNESS = r'''
 #define main original_main
-#include "hp_profiled.cpp"
+#include "hp_solver.cpp"
 #undef main
 
 #include <set>

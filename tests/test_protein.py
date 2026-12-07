@@ -1,6 +1,5 @@
 
-from src.protein import Protein
-from src.validation import is_valid
+from src.protein import Protein, is_valid
 
 
 def test_valid_structure():

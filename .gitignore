@@ -30,3 +30,4 @@ Thumbs.db
 # Environment variables
 .env
 src/native/hp_compare.cpp
+cache/

@@ -3,7 +3,7 @@ import pytest
 
 from src.algorithms.ahpfo import run, to_hp
 from src.energy import energy
-from src.validation import is_valid
+from src.protein import is_valid
 
 
 ALGORITHMS = (

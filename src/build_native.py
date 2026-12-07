@@ -6,8 +6,8 @@ ROOT = Path(__file__).resolve().parent / "native"
 
 
 def main():
-    source = ROOT / "hp_profiled.cpp"
-    executable = ROOT / "hp_compare.exe"
+    source = ROOT / "hp_solver.cpp"
+    executable = ROOT / "hp_solver.exe"
 
     subprocess.run(
         [

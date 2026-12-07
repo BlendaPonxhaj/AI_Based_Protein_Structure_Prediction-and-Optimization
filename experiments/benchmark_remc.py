@@ -16,7 +16,7 @@ from experiments.benchmark_mw_final import (
 
 ROOT = Path(__file__).resolve().parents[1]
 
-SOURCE = ROOT / "src/native/hp_profiled.cpp"
+SOURCE = ROOT / "src/native/hp_solver.cpp"
 
 METHODS = (
     "WITH_REMC",
