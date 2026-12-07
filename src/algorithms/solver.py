@@ -31,9 +31,20 @@ class Result:
     def energy(self):
         return -self.contacts
 
+    @property
+    def search_reduction_pct(self):
+        total = self.stats["search_candidates"]
+        if not total:
+            return None
+        removed = sum(self.stats[key] for key in ("pruned", "symmetry", "discarded"))
+        return 100 * removed / total
 
-def solve(sequence, algorithm="HYBRID", seconds=2.0,
-          beam_width=100, seed=42):
+    @property
+    def time_to_best_s(self):
+        return self.convergence[-1][0]
+
+
+def solve(sequence, algorithm="HYBRID", seconds=2.0, beam_width=100, seed=42):
     if not 3 <= len(sequence) <= 200 or set(sequence) - {"H", "P"}:
         raise ValueError("Expected 3–200 H/P residues")
     if algorithm not in METHODS:
@@ -48,9 +59,12 @@ def solve(sequence, algorithm="HYBRID", seconds=2.0,
     upper = minwalk_upper_bound(sequence)
     best = 0
     best_path = tuple((i, 0) for i in range(n))
-    stats = dict.fromkeys(("nodes", "generated", "valid", "invalid",
-                           "symmetry", "pruned", "discarded", "complete",
-                           "local_attempts", "local_improvements", "no_op"), 0)
+
+    stats = dict.fromkeys((
+        "nodes", "generated", "valid", "invalid", "symmetry",
+        "pruned", "discarded", "complete", "local_attempts",
+        "local_improvements", "search_candidates"
+    ), 0)
     convergence = [(0.0, 0)]
 
     def improve(path, score):
@@ -59,7 +73,7 @@ def solve(sequence, algorithm="HYBRID", seconds=2.0,
             best, best_path = score, tuple(path)
             convergence.append((perf_counter() - start, best))
 
-    # Maximum remaining contact capacities by index parity.
+    # Remaining contact capacities by index parity.
     suffix = [[0, 0] for _ in range(n + 1)]
     for i in range(n - 1, -1, -1):
         suffix[i] = suffix[i + 1].copy()
@@ -76,6 +90,7 @@ def solve(sequence, algorithm="HYBRID", seconds=2.0,
 
     timed_out = False
 
+    # BRANCH AND BOUND
     def exact():
         path = list(root)
         occupied = set(root)
@@ -88,6 +103,7 @@ def solve(sequence, algorithm="HYBRID", seconds=2.0,
             if perf_counter() >= deadline:
                 timed_out = True
                 return
+
             stats["nodes"] += 1
             if i == n:
                 stats["complete"] += 1
@@ -109,16 +125,19 @@ def solve(sequence, algorithm="HYBRID", seconds=2.0,
                 if not turned and q[1] < 0:
                     stats["symmetry"] += 1
                     continue
+
                 around = neighbors(q)
                 adjacent = sum(p in hydrophobic for p in around)
                 free = sum(p not in occupied for p in around)
                 if i < n - 1 and free == 0:
                     stats["pruned"] += 1
                     continue
+
                 gain = extra_contacts(q, path[-1], i, hydrophobic)
                 moves.append((gain, q, adjacent, free))
 
             moves.sort(key=lambda m: m[0], reverse=True)
+
             for gain, q, adjacent, free in moves:
                 is_h = sequence[i] == "H"
                 ne, no = even, odd
@@ -133,7 +152,9 @@ def solve(sequence, algorithm="HYBRID", seconds=2.0,
                 occupied.add(q)
                 if is_h:
                     hydrophobic.add(q)
+
                 dfs(i + 1, score + gain, ne, no, turned or q[1] != 0)
+
                 if is_h:
                     hydrophobic.remove(q)
                 occupied.remove(q)
@@ -141,11 +162,11 @@ def solve(sequence, algorithm="HYBRID", seconds=2.0,
                 if timed_out or best == upper:
                     return
 
-        dfs(2, 0, 3 * (sequence[0] == "H"),
-            3 * (sequence[1] == "H"), False)
+        dfs(2, 0, 3 * (sequence[0] == "H"), 3 * (sequence[1] == "H"), False)
 
+    # BEAM SEARCH
     def beam(stop):
-        # State: path, occupied sites, H sites, contact count.
+        # State: path, occupied positions, H positions, contacts.
         states = [(root, frozenset(root), root_h, 0)]
         for i in range(2, n):
             candidates = []
@@ -162,6 +183,7 @@ def solve(sequence, algorithm="HYBRID", seconds=2.0,
                     if all(p[1] == 0 for p in path) and q[1] < 0:
                         stats["symmetry"] += 1
                         continue
+
                     gain = extra_contacts(q, path[-1], i, hydrophobic)
                     new_path = path + (q,)
                     new_score = score + gain
@@ -173,6 +195,7 @@ def solve(sequence, algorithm="HYBRID", seconds=2.0,
                     else:
                         new_h = hydrophobic | {q} if sequence[i] == "H" else hydrophobic
                         candidates.append((new_path, occupied | {q}, new_h, new_score))
+
             if not candidates:
                 return
             rng.shuffle(candidates)
@@ -180,39 +203,32 @@ def solve(sequence, algorithm="HYBRID", seconds=2.0,
             stats["discarded"] += max(0, len(candidates) - beam_width)
             states = candidates[:beam_width]
 
+    # LOCAL SEARCH
     def local_search():
         current = best_path
         score = best
         while best < upper and perf_counter() < deadline:
             stats["local_attempts"] += 1
             stats["generated"] += 1
-            if rng.random() < 0.5:
-                # Corner flip: move one internal residue.
-                i = rng.randrange(1, n - 1)
-                a, b, c = current[i - 1:i + 2]
-                candidate = list(current)
-                candidate[i] = (a[0] + c[0] - b[0], a[1] + c[1] - b[1])
-                if candidate[i] == b:
-                    # Straight segment: no corner to flip.
-                    stats["no_op"] += 1
-                    continue
-            else:
-                # Pivot: rotate the suffix around one residue.
-                pivot = rng.randrange(n - 1)
-                x, y = current[pivot]
-                turn = rng.randrange(1, 4)
-                candidate = list(current[:pivot + 1])
-                for px, py in current[pivot + 1:]:
-                    dx, dy = px - x, py - y
-                    for _ in range(turn):
-                        dx, dy = -dy, dx
-                    candidate.append((x + dx, y + dy))
+
+            # Pivot rotation: rotate the suffix around one residue.
+            pivot = rng.randrange(n - 1)
+            x, y = current[pivot]
+            turn = rng.randrange(1, 4)
+            candidate = list(current[:pivot + 1])
+            for px, py in current[pivot + 1:]:
+                dx, dy = px - x, py - y
+                for _ in range(turn):
+                    dx, dy = -dy, dx
+                candidate.append((x + dx, y + dy))
+
             protein = Protein(sequence, tuple(candidate))
             if not is_valid(protein):
                 stats["invalid"] += 1
                 continue
             stats["valid"] += 1
             value = -energy(protein)
+
             # Equal-energy moves help traverse plateaus.
             if value >= score:
                 if value > score:
@@ -220,16 +236,21 @@ def solve(sequence, algorithm="HYBRID", seconds=2.0,
                 current, score = protein.coords, value
                 improve(current, score)
 
+    # ALGORITHM SELECTION
     if upper > 0:
         if algorithm == "EXACT":
             exact()
-        elif algorithm == "BEAM":
-            beam(deadline)
         else:
             beam(deadline)
+
+        # Valid constructive candidates, including the root.
+        # Local search attempts are excluded from this denominator.
+        stats["search_candidates"] = stats["valid"] + 1
+        if algorithm == "HYBRID":
             local_search()
 
     optimal = best == upper or (algorithm == "EXACT" and not timed_out)
-    return Result(Protein(sequence, best_path), best,
-                  best if optimal else upper, optimal,
-                  perf_counter() - start, stats, convergence)
+    return Result(
+        Protein(sequence, best_path), best, best if optimal else upper,
+        optimal, perf_counter() - start, stats, convergence
+    )

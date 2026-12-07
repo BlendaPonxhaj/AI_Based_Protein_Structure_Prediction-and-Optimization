@@ -1,3 +1,4 @@
+
 # Python cache
 __pycache__/
 *.pyc
@@ -19,15 +20,8 @@ env/
 .DS_Store
 Thumbs.db
 
-# C++ compiled binaries
-*.exe
-*.o
-*.obj
-*.dll
-*.so
-*.out
-
 # Environment variables
 .env
-src/native/hp_compare.cpp
+
+# Generated files
 cache/
