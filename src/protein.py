@@ -35,3 +35,26 @@ def is_valid(protein: Protein) -> bool:
             for a, b in zip(coords, coords[1:])
         )
     )
+
+
+def to_hp(sequence, mode="hp"):
+    sequence = "".join(sequence.split()).upper()
+
+    if not 3 <= len(sequence) <= 200:
+        raise ValueError("Sequence length must be between 3 and 200.")
+
+    if mode == "hp":
+        if set(sequence) - {"H", "P"}:
+            raise ValueError("Expected only H and P.")
+        return sequence
+
+    if mode == "amino":
+        if set(sequence) - set("ACDEFGHIKLMNPQRSTVWY"):
+            raise ValueError("Invalid amino acid sequence.")
+
+        return "".join(
+            "H" if aa in "ACFILMVWY" else "P"
+            for aa in sequence
+        )
+
+    raise ValueError("Invalid input mode.")

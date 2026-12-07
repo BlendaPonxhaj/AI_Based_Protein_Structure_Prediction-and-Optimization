@@ -1,1115 +1,512 @@
 
-import io
-import json
+import tracemalloc
 
-from pathlib import Path
-
+import matplotlib.pyplot as plt
 import pandas as pd
 import streamlit as st
-import matplotlib.pyplot as plt
 
-from matplotlib.lines import Line2D
-from matplotlib.ticker import MaxNLocator
-
-from src.algorithms.ahpfo import run, normalize
+from src.algorithms.solver import solve
+from src.protein import to_hp, is_valid
+from src.minwalk_bound import minwalk_upper_bound
 from experiments.benchmark_literature import CASES
 
 
+ALGORITHMS = {
+    "EXACT": "Branch and Bound",
+    "BEAM": "Beam Search",
+    "HYBRID": "Beam + Local Search"
+}
+
 st.set_page_config(
-    page_title="AHPFO | Protein Optimization",
-    page_icon="🧬",
+    page_title="Protein Structure Optimization",
     layout="wide"
 )
 
-st.markdown("""
-<style>
-.block-container {
-    padding-top: 4.5rem;
-    padding-bottom: 2rem;
-}
-[data-testid="stMetric"] {
-    background: rgba(128,128,128,.06);
-    border: 1px solid rgba(128,128,128,.18);
-    padding: 14px;
-    border-radius: 12px;
-}
-[data-testid="stMetricValue"] {
-    font-size: 28px;
-}
-textarea {
-    font-family: monospace !important;
-}
-</style>
-""", unsafe_allow_html=True)
+st.title("Protein Structure Prediction and Optimization")
+st.caption("2D Hydrophobic-Polar Model")
 
 
-ROOT = Path(__file__).resolve().parent
-
-RESULTS = ROOT / "results" / "optimized"
-
-ALGORITHMS = {
-    "AHPFO_MW_CORE": "AHPFO Optimized",
-    "BEAM": "Sparse Beam Search",
-    "EXACT": "Branch and Bound",
-    "REMC": "Replica Exchange Monte Carlo"
-}
-
-PRESETS = {
-    f"{name} — {n} residues": seq
-    for name, n, ref, seq in CASES
-}
-
-REFERENCES = {
-    seq: (name, ref)
-    for name, n, ref, seq in CASES
-}
-
-
-def metrics(items):
-
-    columns = st.columns(len(items))
-
-    for column, (label, value) in zip(columns, items):
-        column.metric(label, value)
-
-
-def number(value):
-    return f"{value:,}"
-
-
-def ram_text(value):
-    return (
-        f"{value:.2f} MiB"
-        if value is not None else "N/A"
-    )
-
-
-def plot_structure(result, contacts=True, indices=False):
-
-    protein = result.protein
-    coords = protein.coords
-    seq = protein.sequence
-
-    fig, ax = plt.subplots(
-        figsize=(6, 5.5),
-        facecolor="#111827"
-    )
-
-    ax.set_facecolor("#111827")
-
-    xs, ys = zip(*coords)
-
-    ax.plot(
-        xs, ys,
-        color="#94a3b8",
-        linewidth=2,
-        zorder=1
-    )
-
-    if contacts:
-
-        for i in range(len(seq)):
-
-            for j in range(i + 2, len(seq)):
-
-                if seq[i] != "H" or seq[j] != "H":
-                    continue
-
-                x1, y1 = coords[i]
-                x2, y2 = coords[j]
-
-                if abs(x1-x2) + abs(y1-y2) == 1:
-
-                    ax.plot(
-                        [x1, x2],
-                        [y1, y2],
-                        color="#f87171",
-                        linestyle="--",
-                        linewidth=1.8,
-                        zorder=2
-                    )
-
-    span = max(
-        max(xs) - min(xs),
-        max(ys) - min(ys),
-        1
-    )
-
-    size = min(300, 22000 / (span + 2)**2)
-    font = max(4, min(9, 85 / (span + 2)))
-
-    for i, ((x, y), residue) in enumerate(
-        zip(coords, seq)
-    ):
-
-        color = (
-            "#3b82f6"
-            if residue == "H"
-            else "#f59e0b"
-        )
-
-        ax.scatter(
-            x, y,
-            s=size,
-            color=color,
-            edgecolors="white",
-            linewidths=.7,
-            zorder=3
-        )
-
-        label = (
-            str(i+1) if indices
-            else result.input_sequence[i]
-        )
-
-        ax.text(
-            x, y, label,
-            color="white",
-            ha="center",
-            va="center",
-            fontsize=font,
-            weight="bold",
-            zorder=4
-        )
-
-    legend = [
-        Line2D(
-            [0], [0],
-            marker="o",
-            linestyle="none",
-            color="#3b82f6",
-            label="Hydrophobic"
-        ),
-        Line2D(
-            [0], [0],
-            marker="o",
-            linestyle="none",
-            color="#f59e0b",
-            label="Polar"
-        ),
-        Line2D(
-            [0], [0],
-            color="#94a3b8",
-            label="Backbone"
-        )
-    ]
-
-    if contacts:
-
-        legend.append(
-            Line2D(
-                [0], [0],
-                color="#f87171",
-                linestyle="--",
-                label="H-H contact"
-            )
-        )
-
-    ax.legend(
-        handles=legend,
-        loc="upper center",
-        bbox_to_anchor=(.5, -.07),
-        ncol=2,
-        facecolor="#1f2937",
-        labelcolor="white",
-        fontsize=8
-    )
-
-    ax.set_aspect("equal")
-
-    ax.xaxis.set_major_locator(
-        MaxNLocator(integer=True)
-    )
-
-    ax.yaxis.set_major_locator(
-        MaxNLocator(integer=True)
-    )
-
-    ax.tick_params(colors="#94a3b8")
-
-    for spine in ax.spines.values():
-        spine.set_color("#374151")
-
-    ax.grid(
-        color="#64748b",
-        alpha=.15
-    )
-
-    ax.set_axisbelow(True)
-    ax.margins(.12)
-
-    ax.set_title(
-        "Optimized protein conformation",
-        color="white"
-    )
-
-    fig.tight_layout()
-
-    return fig
-
-
-# HEADER
-
-st.caption(
-    "COMPUTATIONAL BIOLOGY / ALGORITHM ENGINEERING"
-)
-
-st.title("🧬 Protein Structure Optimization")
-
-st.write(
-    "Adaptive Hybrid Protein Folding Optimization"
-)
-
-st.divider()
-
-
-# CONFIGURATION
+# INPUT PARAMETERS
 
 with st.sidebar:
 
-    st.header("Configuration")
+    st.header("Input parameters")
+
+    presets = {
+        "Custom sequence": "HPHPPHHPHPPHPHHPPHPH",
+        **{
+            f"{name} ({n} residues)": sequence
+            for name, n, reference, sequence in CASES
+        }
+    }
+
+    preset = st.selectbox(
+        "Sequence preset",
+        list(presets)
+    )
 
     mode = st.radio(
-        "Input representation",
+        "Input mode",
         ["hp", "amino"],
-        format_func=lambda x: (
-            "HP model" if x == "hp"
-            else "Amino acid sequence"
+        format_func=lambda m: (
+            "HP sequence" if m == "hp"
+            else "Amino acids"
         )
     )
 
-    if mode == "hp":
-
-        options = list(PRESETS) + ["Custom sequence"]
-
-        selected = st.selectbox(
-            "Benchmark sequence",
-            options,
-            index=7
-        )
-
-        default = PRESETS.get(selected, "")
-
-    else:
-
-        selected = "Amino acids"
-        default = "ACDEFGHIKLMNPQRSTVWY"
-
-    with st.form("optimization"):
-
-        sequence = st.text_area(
-            "Protein sequence",
-            value=default,
-            key=f"input_{mode}_{selected}",
-            height=130
-        )
-
-        expected_length = st.number_input(
-            "Protein length (0 = automatic)",
-            min_value=0,
-            max_value=200,
-            value=0
-        )
-
-        algorithm = st.selectbox(
-            "Optimization algorithm",
-            list(ALGORITHMS),
-            format_func=ALGORITHMS.get
-        )
-
-        strength = st.number_input(
-            "H-H interaction strength",
-            min_value=.1,
-            max_value=10.0,
-            value=1.0,
-            step=.1
-        )
-
-        seconds = st.slider(
-            "Time budget (seconds)",
-            .5, 10.0, 2.0, .5
-        )
-
-        width = st.number_input(
-            "Beam width",
-            50, 2000, 300, 50,
-            help="Used by Beam and AHPFO."
-        )
-
-        seed = st.number_input(
-            "Random seed",
-            0, 2147483647, 5002
-        )
-
-        submitted = st.form_submit_button(
-            "Optimize protein",
-            type="primary",
-            width="stretch"
-        )
-
-    st.divider()
-
-    show_contacts = st.checkbox(
-        "Show H-H contacts",
-        value=True
+    sequence = st.text_area(
+        "Protein sequence",
+        value=presets[preset],
+        key=f"sequence_{preset}"
     )
 
-    show_indices = st.checkbox(
-        "Show residue indices",
-        value=False
+    methods = st.multiselect(
+        "Algorithms",
+        list(ALGORITHMS),
+        default=list(ALGORITHMS),
+        format_func=lambda m: ALGORITHMS[m]
     )
 
-    st.caption("2D Square Lattice HP Model")
-    st.caption("Native C++17 optimization engine")
+    seconds = st.number_input(
+        "Time budget (seconds)",
+        min_value=0.1,
+        max_value=60.0,
+        value=2.0
+    )
+
+    width = st.number_input(
+        "Beam width",
+        min_value=1,
+        max_value=1000,
+        value=100
+    )
+
+    strength = st.number_input(
+        "Interaction strength",
+        min_value=0.1,
+        value=1.0
+    )
+
+    seed = st.number_input(
+        "Random seed",
+        min_value=0,
+        value=42
+    )
+
+    execute = st.button(
+        "Run optimization",
+        type="primary",
+        width="stretch"
+    )
 
 
-# SOLVE
+# EXECUTION
 
-if submitted:
-
-    st.session_state.pop("profiled_result", None)
+if execute:
 
     try:
 
-        if (
-            expected_length
-            and len(normalize(sequence))
-            != expected_length
-        ):
-            raise ValueError(
-                "Protein length does not match the sequence."
-            )
+        hp = to_hp(sequence, mode)
+
+        if not methods:
+            raise ValueError("Select at least one algorithm.")
+
+        results = {}
 
         with st.spinner("Optimizing protein structure..."):
 
-            result = run(
-                sequence=sequence,
-                seed=int(seed),
-                beam_width=int(width),
-                seconds=float(seconds),
-                input_mode=mode,
-                interaction_strength=float(strength),
-                algorithm=algorithm
-            )
+            for method in methods:
 
-        st.session_state["profiled_result"] = result
+                tracemalloc.start()
 
-        st.session_state["profiled_params"] = {
-            "seed": int(seed),
-            "beam_width": int(width),
-            "time_budget": float(seconds),
-            "interaction_strength": float(strength)
-        }
+                try:
+                    result = solve(
+                        hp,
+                        algorithm=method,
+                        seconds=seconds,
+                        beam_width=width,
+                        seed=seed
+                    )
 
-    except Exception as exc:
-        st.error(str(exc))
+                    _, peak = tracemalloc.get_traced_memory()
 
+                finally:
+                    tracemalloc.stop()
 
-result = st.session_state.get("profiled_result")
-
-optimization, statistics, convergence, benchmark, architecture = (
-    st.tabs([
-        "Optimization",
-        "Search Statistics",
-        "Convergence",
-        "Benchmark Results",
-        "Algorithm Architecture"
-    ])
-)
-
-
-# OPTIMIZATION TAB
-
-with optimization:
-
-    if result is None:
-
-        st.info(
-            "Select an algorithm and optimize a protein."
-        )
-
-    else:
-
-        seq = result.protein.sequence
-        params = st.session_state["profiled_params"]
-
-        reference_case = REFERENCES.get(seq)
-
-        st.subheader(ALGORITHMS[result.algorithm])
-
-        if result.optimal:
-
-            st.success(
-                "Global optimality mathematically certified."
-            )
-
-        elif (
-            reference_case
-            and result.contacts >= reference_case[1]
-        ):
-
-            st.success(
-                "Literature reference reached. "
-                "Global optimality is not yet proven."
-            )
-
-        else:
-
-            st.info(
-                "Valid structure found. "
-                "Global optimality is not yet proven."
-            )
-
-        metrics([
-            ("Protein length", len(seq)),
-            ("Energy", f"{result.energy:g}"),
-            ("H-H contacts", result.contacts),
-            ("Execution time", f"{result.wall_seconds:.4f} s")
-        ])
-
-        metrics([
-            ("Parity UB", result.upper_bound),
-            ("Certified UB", result.certified_upper),
-            ("Certified gap", result.certified_gap),
-            ("UB ratio", f"{result.ratio:.2f}%")
-        ])
-
-        st.progress(result.ratio / 100)
-
-        st.caption(
-            "Ratio relative to the original parity bound, "
-            "not necessarily the true optimum."
-        )
-
-        metrics([
-            ("Peak native RAM", ram_text(result.peak_ram_mib)),
-            ("Time to best", f"{result.time_to_best:.4f} s"),
-            ("Validity", "Valid"),
-            ("Solver status", result.status)
-        ])
-
-        if result.wall_seconds > params["time_budget"]:
-
-            st.warning(
-                "The observed execution time exceeded "
-                "the requested budget."
-            )
-
-        if reference_case:
-
-            name, ref = reference_case
-
-            metrics([
-                ("Reference case", name),
-                ("Reference contacts", ref),
-                ("Reference ratio",
-                 f"{100 * result.contacts / ref:.2f}%"),
-                ("Reference gap", ref - result.contacts)
-            ])
-
-        st.divider()
-
-        left, right = st.columns([1.5, 1])
-
-        with left:
-
-            fig = plot_structure(
-                result,
-                show_contacts,
-                show_indices
-            )
-
-            st.pyplot(fig, width="content")
-
-            image = io.BytesIO()
-
-            fig.savefig(
-                image,
-                format="png",
-                dpi=250,
-                bbox_inches="tight",
-                facecolor=fig.get_facecolor()
-            )
-
-            plt.close(fig)
-
-            st.download_button(
-                "Download structure (PNG)",
-                image.getvalue(),
-                "protein_structure.png",
-                "image/png"
-            )
-
-        with right:
-
-            st.subheader("Structure details")
-
-            metrics([
-                ("Hydrophobic", seq.count("H")),
-                ("Polar", seq.count("P"))
-            ])
-
-            st.write("**Original sequence**")
-            st.code(
-                result.input_sequence,
-                language=None
-            )
-
-            st.write("**HP representation**")
-            st.code(seq, language=None)
-
-            st.write(
-                "**Interaction strength:**",
-                result.interaction_strength
-            )
-
-            st.write(
-                "**Native execution time:**",
-                f"{result.native_seconds:.4f} s"
-            )
-
-            st.write("**Parameters:**", params)
-
-            coordinates = [
-                {
-                    "Index": i+1,
-                    "Residue": result.input_sequence[i],
-                    "HP": seq[i],
-                    "X": x,
-                    "Y": y
-                }
-                for i, (x, y)
-                in enumerate(result.protein.coords)
-            ]
-
-            with st.expander("Protein coordinates"):
-
-                st.dataframe(
-                    pd.DataFrame(coordinates),
-                    hide_index=True,
-                    width="stretch"
+                results[method] = (
+                    result,
+                    peak / 1024**2
                 )
 
-            export = {
-                "algorithm": result.algorithm,
-                "input_sequence": result.input_sequence,
-                "input_mode": result.input_mode,
-                "hp_sequence": seq,
-                "length": len(seq),
-                "energy": result.energy,
-                "contacts": result.contacts,
-                "upper_bound": result.upper_bound,
-                "certified_upper": result.certified_upper,
-                "status": result.status,
-                "execution_time": result.wall_seconds,
-                "peak_ram_mib": result.peak_ram_mib,
-                "parameters": params,
-                "coordinates": coordinates,
-                "sparse_stats": result.beam_stats,
-                "anchor_stats": result.anchor_stats,
-                "exact_stats": result.exact_stats,
-                "remc_stats": result.remc_stats,
-                "convergence": result.convergence
-            }
+        st.session_state["results"] = results
+        st.session_state["hp"] = hp
+        st.session_state["strength"] = strength
 
-            st.download_button(
-                "Export complete results (JSON)",
-                json.dumps(export, indent=4),
-                "protein_results.json",
-                "application/json"
+    except ValueError as error:
+        st.error(str(error))
+
+
+if "results" not in st.session_state:
+    st.info("Select a sequence and run the optimization.")
+    st.stop()
+
+
+results = st.session_state["results"]
+hp = st.session_state["hp"]
+strength = st.session_state["strength"]
+
+upper = minwalk_upper_bound(hp)
+
+structure, comparison, architecture = st.tabs([
+    "Protein Structure",
+    "Experimental Results",
+    "Algorithm Architecture"
+])
+
+
+# STRUCTURE VISUALIZATION
+
+with structure:
+
+    method = st.selectbox(
+        "Displayed algorithm",
+        list(results),
+        format_func=lambda m: ALGORITHMS[m]
+    )
+
+    result, peak = results[method]
+
+    columns = st.columns(4)
+
+    columns[0].metric(
+        "Energy",
+        f"{-strength * result.contacts:g}"
+    )
+
+    columns[1].metric(
+        "H-H contacts",
+        result.contacts
+    )
+
+    columns[2].metric(
+        "Upper bound",
+        result.certified_upper
+    )
+
+    columns[3].metric(
+        "Runtime",
+        f"{result.seconds:.4f} s"
+    )
+
+    if result.optimal:
+        st.success("Optimal solution certified.")
+    else:
+        st.info("Valid solution. Optimality not yet proven.")
+
+    st.write(f"**HP sequence:** `{hp}`")
+
+    coords = result.protein.coords
+    x, y = zip(*coords)
+
+    fig, ax = plt.subplots(figsize=(7, 6))
+
+    ax.plot(x, y, color="gray", linewidth=2)
+
+    # Non-consecutive hydrophobic contacts.
+
+    for i, a in enumerate(coords):
+
+        for j in range(i + 2, len(coords)):
+
+            b = coords[j]
+
+            if (
+                hp[i] == hp[j] == "H"
+                and abs(a[0] - b[0])
+                + abs(a[1] - b[1]) == 1
+            ):
+
+                ax.plot(
+                    [a[0], b[0]],
+                    [a[1], b[1]],
+                    linestyle="--",
+                    color="green",
+                    alpha=0.7
+                )
+
+    for residue, color in [
+        ("H", "#dc2626"),
+        ("P", "#2563eb")
+    ]:
+
+        points = [
+            p for i, p in enumerate(coords)
+            if hp[i] == residue
+        ]
+
+        if points:
+            px, py = zip(*points)
+
+            ax.scatter(
+                px, py,
+                s=90,
+                color=color,
+                label=residue,
+                zorder=3
             )
 
+    ax.set_aspect("equal")
+    ax.set_title(ALGORITHMS[method])
+    ax.legend()
+    ax.grid(alpha=0.2)
 
-# SEARCH STATISTICS TAB
+    st.pyplot(fig)
+    plt.close(fig)
 
-with statistics:
+    with st.expander("Protein coordinates"):
 
-    st.subheader("Search-space analysis")
-
-    if result is None:
-
-        st.info("Run an optimization first.")
-
-    else:
-
-        b = result.beam_stats
-        a = result.anchor_stats
-        e = result.exact_stats
-        m = result.remc_stats
-
-        metrics([
-            ("Beam candidates",
-             number(b["generated"] + a["generated"])),
-            ("Exact DFS nodes",
-             number(e["nodes"])),
-            ("REMC attempts",
-             number(m["attempts"]))
-        ])
-
-        st.subheader("Beam Search statistics")
-
-        beam_rows = []
-
-        for label, data in [
-            ("Sparse Beam", b),
-            ("Anchored Beam", a)
-        ]:
-
-            beam_rows.append({
-                "Phase": label,
-                "Generated": data["generated"],
-                "Non-overlapping": data["valid"],
-                "Overlapping": data["overlap"],
-                "Pruned": data["pruned"],
-                "Pruning (%)": round(
-                    data["pruning_pct"], 2
-                ),
-                "Complete folds": data["complete"]
-            })
-
-        st.dataframe(
-            pd.DataFrame(beam_rows),
-            hide_index=True,
-            width="stretch"
-        )
-
-        st.caption(
-            "Non-overlapping candidates may still be "
-            "incomplete or rejected by other constraints."
-        )
-
-        if b["generated"] or a["generated"]:
-
-            pruning = pd.DataFrame({
-                "Sparse Beam": [
-                    b["symmetry"],
-                    b["trapped"],
-                    b["bounded"],
-                    b["beam_pruned"],
-                    0, 0
-                ],
-                "Anchored Beam": [
-                    a["symmetry"],
-                    a["trapped"],
-                    a["bounded"],
-                    a["beam_pruned"],
-                    a["closure"],
-                    a["domain"]
-                ]
-            }, index=[
-                "Symmetry",
-                "Trapped",
-                "Upper bound",
-                "Beam width",
-                "Closure",
-                "Domain"
-            ])
-
-            st.bar_chart(pruning)
-
-        st.caption(
-            "Pruning percentage is measured among "
-            "generated non-overlapping candidates, "
-            "not the entire theoretical search space."
-        )
-
-        st.divider()
-
-        st.subheader("Exact DFS statistics")
-
-        metrics([
-            ("Visited nodes", number(e["nodes"])),
-            ("Bound-pruned nodes", number(e["bounded"])),
-            ("Bound pruning",
-             f"{e['bound_pruning_pct']:.2f}%")
-        ])
-
-        metrics([
-            ("Generated", number(e["generated"])),
-            ("Non-overlapping", number(e["valid"])),
-            ("Overlapping", number(e["overlap"])),
-            ("Complete folds", number(e["complete"]))
-        ])
-
-        st.divider()
-
-        st.subheader("Replica Exchange statistics")
-
-        metrics([
-            ("Attempted moves", number(m["attempts"])),
-            ("Valid moves", number(m["valid_moves"])),
-            ("Accepted moves", number(m["accepted_moves"])),
-            ("Exchanges", number(m["exchanges"]))
-        ])
-
-        metrics([
-            ("Unavailable moves", number(m["unavailable"])),
-            ("Invalid moves", number(m["invalid_moves"])),
-            ("Acceptance ratio",
-             f"{m['acceptance_pct']:.2f}%")
-        ])
-
-        st.caption(
-            "Beam candidates, DFS nodes and REMC moves "
-            "are different units of search effort."
-        )
+        st.dataframe(pd.DataFrame([
+            {
+                "Index": i + 1,
+                "Residue": hp[i],
+                "X": px,
+                "Y": py
+            }
+            for i, (px, py) in enumerate(coords)
+        ]))
 
 
-# CONVERGENCE TAB
+# ALGORITHM COMPARISON
 
-with convergence:
+with comparison:
 
-    st.subheader("Measured convergence")
+    rows = []
 
-    if result is None:
+    for method, (result, peak) in results.items():
 
-        st.info("Run an optimization first.")
+        rows.append({
+            "Algorithm": ALGORITHMS[method],
+            "Contacts": result.contacts,
+            "Energy": -strength * result.contacts,
+            "Time (s)": round(result.seconds, 4),
+            "Python memory (MiB)": round(peak, 3),
+            "Upper bound ratio (%)": round(
+                100 * result.contacts / upper
+                if upper else 100, 2
+            ),
+            "Valid": is_valid(result.protein),
+            "Optimal": result.optimal
+        })
 
-    else:
+    table = pd.DataFrame(rows)
 
-        history = pd.DataFrame(result.convergence)
+    st.dataframe(
+        table,
+        hide_index=True,
+        width="stretch"
+    )
 
-        metrics([
-            ("Best energy", f"{result.energy:g}"),
-            ("Time to best", f"{result.time_to_best:.6f} s"),
-            ("Recorded improvements",
-             len(history[history["phase"].isin([
-                 "SPARSE", "EXACT", "ANCHORED", "REMC"
-             ])]))
-        ])
+    st.subheader("Solution quality")
 
-        fig, ax = plt.subplots(figsize=(10, 4))
+    st.bar_chart(
+        table.set_index("Algorithm")["Contacts"]
+    )
+
+    st.subheader("Execution time")
+
+    st.bar_chart(
+        table.set_index("Algorithm")["Time (s)"]
+    )
+
+    st.subheader("Memory consumption")
+
+    st.bar_chart(
+        table.set_index("Algorithm")["Python memory (MiB)"]
+    )
+
+    st.caption(
+        "Memory represents peak traced Python allocations, "
+        "not total process RAM. Memory tracing affects runtime."
+    )
+
+    st.subheader("Convergence")
+
+    fig, ax = plt.subplots()
+
+    for method, (result, peak) in results.items():
+
+        times, contacts = zip(*result.convergence)
+
+        times = list(times) + [result.seconds]
+        values = [
+            -strength * c for c in contacts
+        ] + [-strength * result.contacts]
 
         ax.step(
-            history["seconds"],
-            history["energy"],
+            times,
+            values,
             where="post",
-            color="#2563eb",
-            linewidth=2
+            label=ALGORITHMS[method]
         )
 
-        ax.set_xlabel("Native execution time (s)")
-        ax.set_ylabel("Best energy")
-        ax.set_title(ALGORITHMS[result.algorithm])
-        ax.grid(alpha=.2)
+    ax.set_xlabel("Time (seconds)")
+    ax.set_ylabel("Best energy")
+    ax.legend()
+    ax.grid(alpha=0.2)
 
-        fig.tight_layout()
-
-        st.pyplot(fig)
-        plt.close(fig)
-
-        st.dataframe(
-            history,
-            hide_index=True,
-            width="stretch"
-        )
-
-        st.download_button(
-            "Download convergence data (CSV)",
-            history.to_csv(index=False),
-            "convergence.csv",
-            "text/csv"
-        )
+    st.pyplot(fig)
+    plt.close(fig)
 
 
+# SEARCH STATISTICS
 
-# BENCHMARK RESULTS TAB
+with comparison:
 
-with benchmark:
+    st.divider()
+    st.header("Search Statistics")
 
-    st.subheader("Final experimental evaluation")
+    rows = []
 
-    dataset = st.radio(
-        "Dataset",
-        ["Literature", "Synthetic"],
-        horizontal=True
+    for method, (result, peak) in results.items():
+
+        rows.append({
+            "Algorithm": ALGORITHMS[method],
+            **result.stats
+        })
+
+    table = pd.DataFrame(rows)
+
+    st.dataframe(
+        table,
+        hide_index=True,
+        width="stretch"
     )
 
-    folder = (
-        RESULTS / "unified_final"
-        / f"{dataset.lower()}_2s_10seeds_w300"
+    st.subheader("Generated candidates")
+
+    st.bar_chart(
+        table.set_index("Algorithm")[
+            ["valid", "invalid", "no_op"]
+        ]
     )
 
-    detailed_path = folder / "detailed.csv"
-    summary_path = folder / "summary.csv"
-    lengths_path = folder / "by_length.csv"
+    st.subheader("Search-space reduction")
 
-    if all(
-        p.exists()
-        for p in (
-            detailed_path,
-            summary_path,
-            lengths_path
-        )
-    ):
+    st.bar_chart(
+        table.set_index("Algorithm")[
+            ["symmetry", "pruned", "discarded"]
+        ]
+    )
 
-        data = pd.read_csv(detailed_path)
-        summary = pd.read_csv(summary_path)
-        lengths = pd.read_csv(lengths_path)
-
-        methods = list(ALGORITHMS)
-
-        comparison = (
-            summary.set_index("algorithm")
-            .loc[methods]
-            .copy()
-        )
-
-        comparison = comparison.rename(
-            index=ALGORITHMS
-        )
-
-        metrics([
-            ("Sequences", data["case"].nunique()),
-            ("Runs (all variants)", len(data)),
-            (
-                "Valid structures",
-                f"{100 * data['valid'].mean():.2f}%"
-            ),
-            ("Time budget", "2 s")
-        ])
-
-        st.subheader(
-            "Hybrid vs. individual algorithms"
-        )
-
-        fields = {
-            "mean_common_ratio":
-                "Common UB ratio (%)",
-            "mean_runtime":
-                "Mean runtime (s)",
-            "mean_peak_ram":
-                "Mean peak RAM (MiB)",
-            "optimal_count":
-                "Certified optimal runs",
-            "mean_contacts":
-                "Mean contacts"
-        }
-
-        if dataset == "Literature":
-
-            fields["mean_reference_ratio"] = (
-                "Literature ratio (%)"
-            )
-
-        st.dataframe(
-            comparison[list(fields)]
-            .rename(columns=fields)
-            .round(3),
-            width="stretch"
-        )
-
-        st.bar_chart(
-            comparison["mean_common_ratio"]
-        )
-
-        st.caption(
-            "Common upper bound attainment "
-            "is not biological prediction accuracy."
-        )
-
-        st.divider()
-
-        st.subheader("Scalability")
-
-        metric = st.selectbox(
-            "Metric",
-            list(fields),
-            format_func=fields.get
-        )
-
-        chart = (
-            lengths[
-                lengths["algorithm"].isin(methods)
-            ]
-            .pivot(
-                index="length",
-                columns="algorithm",
-                values=metric
-            )
-            .rename(columns=ALGORITHMS)
-            .sort_index()
-        )
-
-        st.line_chart(chart)
-
-        st.caption(fields[metric])
-
-        st.divider()
-
-        with st.expander(
-            "Ablation study — AHPFO optimization stages"
-        ):
-
-            stages = summary[
-                summary["algorithm"].str.startswith(
-                    "AHPFO"
-                )
-            ]
-
-            st.dataframe(
-                stages.set_index("algorithm")[[
-                    "mean_exact_nodes",
-                    "mean_common_ratio",
-                    "mean_runtime",
-                    "optimal_count"
-                ]].round(3),
-                width="stretch"
-            )
-
-            st.bar_chart(
-                stages.set_index("algorithm")[
-                    "mean_exact_nodes"
-                ]
-            )
-
-            st.caption(
-                "DFS node counts measure "
-                "exact-search effort only."
-            )
-
-        st.download_button(
-            "Download detailed results (CSV)",
-            detailed_path.read_bytes(),
-            f"{dataset.lower()}_benchmark.csv",
-            "text/csv"
-        )
-
-    else:
-
-        st.warning(
-            "Final benchmark CSV files not found."
-        )
+    st.caption(
+        "Pruned: bound or trapped-chain elimination. "
+        "Discarded: candidates removed by beam-width limits. "
+        "Valid candidates may represent incomplete structures."
+    )
 
 
-
-
-# ALGORITHM ARCHITECTURE TAB
+# ALGORITHM ARCHITECTURE
 
 with architecture:
 
-    st.subheader("AHPFO Optimized Architecture")
+    st.subheader("Algorithm Architecture")
 
     st.graphviz_chart("""
-    digraph AHPFO {
+    digraph Architecture {
 
-        graph [rankdir=TB, bgcolor="transparent"];
+        graph [rankdir=TB, bgcolor="transparent",
+               nodesep=0.5, ranksep=0.5];
 
-        node [
-            shape=box,
-            style="rounded,filled",
-            color="#64748b",
-            fillcolor="#1e293b",
-            fontcolor="white"
-        ];
+        node [shape=box, style="rounded,filled",
+              fillcolor="#1e293b", fontcolor="white",
+              color="#64748b", fontname="Arial"];
 
         edge [color="#94a3b8"];
 
-        Input [label="Amino Acid Sequence"];
+        Input [label="Protein Sequence"];
+
         HP [label="HP Model"];
-        Bounds [label="Parity + MINWALK Bounds"];
-        Strategy [label="Adaptive Strategy"];
 
-        Short [label="N <= 30"];
-        Medium [label="31 <= N <= 64"];
-        Long [label="N > 64"];
+        Bounds [label="Calculate Upper Bound"];
 
-        BeamShort [label="Sparse Beam Search"];
-        BeamMedium [label="Sparse / Anchored Beam"];
-        BeamLong [label="Sparse Beam Search"];
+        Select [label="Select Algorithm", shape=diamond];
 
-        Exact [
-            label="Branch and Bound\\nExposed-Site + H-Core"
-        ];
+        Exact [label="Branch and Bound"];
 
-        Continue [
-            label="Additional Beam Search\\nIf needed"
-        ];
+        Beam [label="Beam Search"];
 
-        REMC [
-            label="Replica Exchange Monte Carlo"
-        ];
+        Hybrid [label="Hybrid Algorithm"];
 
-        Output [
-            label="Best Valid Structure",
-            fillcolor="#065f46"
-        ];
+        DFS [label="DFS + Backtracking"];
 
-        Input -> HP -> Bounds -> Strategy;
+        Pruning [label="Pruning + Symmetry Reduction"];
 
-        Strategy -> Short -> BeamShort;
-        Strategy -> Medium -> BeamMedium;
-        Strategy -> Long -> BeamLong;
+        Candidates [label="Generate Candidate Structures"];
 
-        BeamShort -> Exact -> Continue;
-        BeamMedium -> REMC;
-        BeamLong -> REMC;
+        Ranking [label="Rank and Keep Top Candidates"];
 
-        Continue -> Output;
-        REMC -> Output;
+        Initial [label="Beam Search"];
+
+        Local [label="Local Search"];
+
+        Moves [label="Pivot and Corner Flip"];
+
+        Best [label="Best Valid Structure",
+              fillcolor="#065f46"];
+
+        Output [label="Energy, Runtime, Memory and Statistics"];
+
+        Input -> HP -> Bounds -> Select;
+
+        Select -> Exact;
+        Select -> Beam;
+        Select -> Hybrid;
+
+        Exact -> DFS -> Pruning -> Best;
+
+        Beam -> Candidates -> Ranking -> Best;
+
+        Hybrid -> Initial -> Local -> Moves -> Best;
+
+        Best -> Output;
     }
     """)
 
-    st.subheader("Individual Algorithms")
+    st.subheader("Algorithm Overview")
 
-    algorithms = {
-        "Sparse Beam Search":
-            "Keeps the most promising configurations "
-            "at each search level.",
+    with st.expander("Branch and Bound"):
+        st.write(
+            "Explores protein conformations using depth-first "
+            "search and backtracking. Upper bounds and symmetry "
+            "reduction eliminate unnecessary search branches."
+        )
 
-        "Branch and Bound":
-            "Explores configurations using DFS and "
-            "eliminates branches that cannot improve "
-            "the current best solution.",
+    with st.expander("Beam Search"):
+        st.write(
+            "Builds protein conformations incrementally and "
+            "retains only the best candidates at each level, "
+            "according to the beam width."
+        )
 
-        "Replica Exchange Monte Carlo":
-            "Uses multiple temperature replicas "
-            "and local transformations to improve "
-            "candidate structures."
-    }
+    with st.expander("Hybrid Algorithm"):
+        st.write(
+            "Combines Beam Search with Local Search. "
+            "Pivot and corner flip transformations attempt "
+            "to improve the initial structure."
+        )
 
-    for title, description in algorithms.items():
-        with st.expander(title):
-            st.write(description)
+    st.subheader("Optimization Techniques")
 
-    st.subheader("Search-Space Optimization")
-
-    techniques = {
-        "MINWALK Upper Bound":
-            "A geometric upper bound on the number "
-            "of possible hydrophobic contacts.",
-
-        "Exposed-Site Pruning":
-            "Limits future contacts using available "
-            "positions around hydrophobic residues.",
-
-        "H-Core Pruning":
-            "Uses geometric restrictions of the "
-            "hydrophobic core to tighten the bound.",
-
-        "Symmetry Reduction":
-            "Avoids exploring equivalent rotated "
-            "or reflected configurations.",
-
-        "Sparse Bitsets":
-            "Represent occupied lattice positions "
-            "using compact bit blocks."
-    }
-
-    for title, description in techniques.items():
-        with st.expander(title):
-            st.write(description)
+    st.markdown("""
+    - **MINWALK Bound:** Limits the maximum possible H-H contacts.
+    - **Parity Bound:** Restricts contacts using lattice parity.
+    - **Symmetry Reduction:** Avoids equivalent conformations.
+    - **Pruning:** Eliminates unpromising search branches.
+    - **Beam Width:** Limits the number of retained candidates.
+    - **Local Search:** Improves existing conformations.
+    """)
 
     st.caption(
-        "AHPFO combines heuristic search, exact search "
-        "and stochastic local optimization according "
-        "to protein length. Anchored Beam is optional "
-        "for eligible medium-length sequences."
+        "The objective is to maximize non-consecutive H-H "
+        "contacts and minimize the energy of a valid 2D structure."
     )
-
-st.divider()
-
-st.caption(
-    "AI-Based Protein Structure Prediction "
-    "and Optimization | 2D HP Model"
-)
