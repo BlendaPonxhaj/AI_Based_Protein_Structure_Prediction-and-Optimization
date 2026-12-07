@@ -12,7 +12,7 @@ from matplotlib.lines import Line2D
 from matplotlib.ticker import MaxNLocator
 
 from src.algorithms.ahpfo import run, normalize
-from src.benchmark_literature import CASES
+from experiments.benchmark_literature import CASES
 
 
 st.set_page_config(
@@ -48,15 +48,9 @@ ROOT = Path(__file__).resolve().parent
 RESULTS = ROOT / "results" / "optimized"
 
 ALGORITHMS = {
-    "AHPFO": "AHPFO Anchored",
-    "AHPFO_MW_BOUND": "AHPFO + MINWALK Bound",
-    "AHPFO_MW_EXPOSED": "AHPFO + MINWALK Exposed Sites",
-    "AHPFO_MW_CORE": "AHPFO + MINWALK H-Core",
-    "AHPFO_MW_BEAM": "AHPFO + MINWALK Sparse Beam",
-    "AHPFO_MW_ADAPTIVE": "AHPFO + MINWALK Adaptive",
-    "AHPFO_MW_INCREMENTAL": "AHPFO + MINWALK Incremental",
+    "AHPFO_MW_CORE": "AHPFO Optimized",
     "BEAM": "Sparse Beam Search",
-    "EXACT": "Exact DFS + Branch-and-Bound",
+    "EXACT": "Branch and Bound",
     "REMC": "Replica Exchange Monte Carlo"
 }
 
@@ -350,7 +344,7 @@ with st.sidebar:
         submitted = st.form_submit_button(
             "Optimize protein",
             type="primary",
-            use_container_width=True
+            width="stretch"
         )
 
     st.divider()
@@ -525,7 +519,7 @@ with optimization:
                 show_indices
             )
 
-            st.pyplot(fig, use_container_width=False)
+            st.pyplot(fig, width="content")
 
             image = io.BytesIO()
 
@@ -593,7 +587,7 @@ with optimization:
                 st.dataframe(
                     pd.DataFrame(coordinates),
                     hide_index=True,
-                    use_container_width=True
+                    width="stretch"
                 )
 
             export = {
@@ -676,7 +670,7 @@ with statistics:
         st.dataframe(
             pd.DataFrame(beam_rows),
             hide_index=True,
-            use_container_width=True
+            width="stretch"
         )
 
         st.caption(
@@ -807,7 +801,7 @@ with convergence:
         st.dataframe(
             history,
             hide_index=True,
-            use_container_width=True
+            width="stretch"
         )
 
         st.download_button(
@@ -818,208 +812,188 @@ with convergence:
         )
 
 
+
 # BENCHMARK RESULTS TAB
 
 with benchmark:
 
-    st.subheader("Complete experimental evaluation")
+    st.subheader("Final experimental evaluation")
 
-    ultimate_path = (
-        RESULTS / "ultimate_validation" / "detailed.csv"
+    dataset = st.radio(
+        "Dataset",
+        ["Literature", "Synthetic"],
+        horizontal=True
     )
 
-    if ultimate_path.exists():
+    folder = (
+        RESULTS / "unified_final"
+        / f"{dataset.lower()}_2s_10seeds_w300"
+    )
 
-        all_results = pd.read_csv(ultimate_path)
+    detailed_path = folder / "detailed.csv"
+    summary_path = folder / "summary.csv"
+    lengths_path = folder / "by_length.csv"
 
-        final = all_results[
-            all_results["algorithm"] == "Anchored"
-        ]
+    if all(
+        p.exists()
+        for p in (
+            detailed_path,
+            summary_path,
+            lengths_path
+        )
+    ):
 
-        literature = final[
-            final["dataset"] == "Literature"
-        ]
+        data = pd.read_csv(detailed_path)
+        summary = pd.read_csv(summary_path)
+        lengths = pd.read_csv(lengths_path)
 
-        if not final.empty:
+        methods = list(ALGORITHMS)
 
-            metrics([
-                ("Literature ratio",
-                 f"{literature['reference_ratio'].mean():.2f}%"),
-                ("Mean execution time",
-                 f"{final['wall'].mean():.4f} s"),
-                ("Mean peak RAM",
-                 f"{final['peak_ram_mib'].mean():.2f} MiB"),
-                ("Runs", len(final))
-            ])
-
-            metrics([
-                ("UB ratio",
-                 f"{final['upper_ratio'].mean():.2f}%"),
-                ("Proven optimal",
-                 int((final["status"] == "OPTIMAL").sum())),
-                ("Valid structures",
-                 f"{int(final['valid'].sum())}/{len(final)}"),
-                ("Overruns", int(final["overrun"].sum()))
-            ])
-
-            summary = literature.groupby(
-                ["case", "length"],
-                sort=False
-            ).agg(
-                Upper_Bound=("upper_bound", "first"),
-                Reference=("reference", "first"),
-                Best=("contacts", "max"),
-                Mean=("contacts", "mean"),
-                Time=("wall", "mean")
-            ).reset_index()
-
-            st.dataframe(
-                summary.round(4),
-                hide_index=True,
-                use_container_width=True
-            )
-
-            st.download_button(
-                "Download full benchmark (CSV)",
-                ultimate_path.read_bytes(),
-                "ultimate_benchmark.csv",
-                "text/csv"
-            )
-
-    else:
-
-        st.warning("Ultimate benchmark CSV not found.")
-
-    st.divider()
-
-    st.subheader("Individual algorithm comparison")
-
-    component_dir = RESULTS / "component_comparison"
-
-    comparison_path = component_dir / "detailed.csv"
-
-    if comparison_path.exists():
-
-        data = pd.read_csv(comparison_path)
-
-        summary = data.groupby(
-            "algorithm",
-            sort=False
-        ).agg(
-            Runs=("contacts", "size"),
-            Upper_ratio=("upper_ratio", "mean"),
-            Reference_ratio=("reference_ratio", "mean"),
-            Mean_time=("wall_seconds", "mean"),
-            Peak_RAM=("peak_ram_mib", "mean"),
-            Time_to_best=("time_to_best", "mean")
+        comparison = (
+            summary.set_index("algorithm")
+            .loc[methods]
+            .copy()
         )
 
+        comparison = comparison.rename(
+            index=ALGORITHMS
+        )
+
+        metrics([
+            ("Sequences", data["case"].nunique()),
+            ("Runs (all variants)", len(data)),
+            (
+                "Valid structures",
+                f"{100 * data['valid'].mean():.2f}%"
+            ),
+            ("Time budget", "2 s")
+        ])
+
+        st.subheader(
+            "Hybrid vs. individual algorithms"
+        )
+
+        fields = {
+            "mean_common_ratio":
+                "Common UB ratio (%)",
+            "mean_runtime":
+                "Mean runtime (s)",
+            "mean_peak_ram":
+                "Mean peak RAM (MiB)",
+            "optimal_count":
+                "Certified optimal runs",
+            "mean_contacts":
+                "Mean contacts"
+        }
+
+        if dataset == "Literature":
+
+            fields["mean_reference_ratio"] = (
+                "Literature ratio (%)"
+            )
+
         st.dataframe(
-            summary.round(4),
-            use_container_width=True
+            comparison[list(fields)]
+            .rename(columns=fields)
+            .round(3),
+            width="stretch"
         )
 
         st.bar_chart(
-            summary[["Upper_ratio", "Reference_ratio"]]
+            comparison["mean_common_ratio"]
         )
-
-        search_columns = [
-            "sparse_generated",
-            "anchor_generated",
-            "exact_nodes",
-            "remc_attempts",
-            "sparse_pruning_pct",
-            "anchor_pruning_pct"
-        ]
-
-        available = [
-            c for c in search_columns
-            if c in data.columns
-        ]
-
-        if available:
-
-            st.subheader("Mean search effort")
-
-            st.dataframe(
-                data.groupby("algorithm")[available]
-                .mean().round(2),
-                use_container_width=True
-            )
 
         st.caption(
-            "100 recorded runs on 10 sequences. "
-            "The reference ratio uses only four "
-            "literature sequences in this experiment."
+            "Common upper bound attainment "
+            "is not biological prediction accuracy."
         )
 
-        st.download_button(
-            "Download component comparison (CSV)",
-            comparison_path.read_bytes(),
-            "component_comparison.csv",
-            "text/csv"
-        )
-
-        st.subheader("Convergence comparison")
-
-        figures = sorted(
-            component_dir.glob("convergence_*.png")
-        )
-
-        if figures:
-
-            chosen = st.selectbox(
-                "Benchmark case",
-                figures,
-                format_func=lambda p: p.stem.replace(
-                    "convergence_", ""
-                )
-            )
-
-            st.image(
-                str(chosen),
-                use_container_width=True
-            )
+        st.divider()
 
         st.subheader("Scalability")
 
-        for field in (
-            "upper_ratio",
-            "wall_seconds",
-            "peak_ram_mib"
+        metric = st.selectbox(
+            "Metric",
+            list(fields),
+            format_func=fields.get
+        )
+
+        chart = (
+            lengths[
+                lengths["algorithm"].isin(methods)
+            ]
+            .pivot(
+                index="length",
+                columns="algorithm",
+                values=metric
+            )
+            .rename(columns=ALGORITHMS)
+            .sort_index()
+        )
+
+        st.line_chart(chart)
+
+        st.caption(fields[metric])
+
+        st.divider()
+
+        with st.expander(
+            "Ablation study — AHPFO optimization stages"
         ):
 
-            path = (
-                component_dir
-                / f"scalability_{field}.png"
+            stages = summary[
+                summary["algorithm"].str.startswith(
+                    "AHPFO"
+                )
+            ]
+
+            st.dataframe(
+                stages.set_index("algorithm")[[
+                    "mean_exact_nodes",
+                    "mean_common_ratio",
+                    "mean_runtime",
+                    "optimal_count"
+                ]].round(3),
+                width="stretch"
             )
 
-            if path.exists():
+            st.bar_chart(
+                stages.set_index("algorithm")[
+                    "mean_exact_nodes"
+                ]
+            )
 
-                st.image(
-                    str(path),
-                    use_container_width=True
-                )
+            st.caption(
+                "DFS node counts measure "
+                "exact-search effort only."
+            )
+
+        st.download_button(
+            "Download detailed results (CSV)",
+            detailed_path.read_bytes(),
+            f"{dataset.lower()}_benchmark.csv",
+            "text/csv"
+        )
 
     else:
 
-        st.warning("Component comparison CSV not found.")
+        st.warning(
+            "Final benchmark CSV files not found."
+        )
 
-    st.caption(
-        "Benchmark statistics are loaded from "
-        "saved experimental results."
-    )
+
 
 
 # ALGORITHM ARCHITECTURE TAB
 
 with architecture:
 
-    st.subheader("AHPFO Anchored architecture")
+    st.subheader("AHPFO Optimized Architecture")
 
     st.graphviz_chart("""
     digraph AHPFO {
-        graph [bgcolor="transparent", rankdir=TB];
+
+        graph [rankdir=TB, bgcolor="transparent"];
 
         node [
             shape=box,
@@ -1031,72 +1005,111 @@ with architecture:
 
         edge [color="#94a3b8"];
 
-        Input [label="Amino Acid / HP Sequence"];
-        Convert [label="HP Conversion and Validation"];
-        Select [label="Adaptive Strategy Selection"];
+        Input [label="Amino Acid Sequence"];
+        HP [label="HP Model"];
+        Bounds [label="Parity + MINWALK Bounds"];
+        Strategy [label="Adaptive Strategy"];
 
         Short [label="N <= 30"];
         Medium [label="31 <= N <= 64"];
         Long [label="N > 64"];
 
-        Exact [label="Sparse Beam + Exact DFS + B&B"];
-        Anchor [label="Sparse Beam + Anchored + REMC"];
-        REMC [label="80% Sparse Beam + 20% REMC"];
+        BeamShort [label="Sparse Beam Search"];
+        BeamMedium [label="Sparse / Anchored Beam"];
+        BeamLong [label="Sparse Beam Search"];
+
+        Exact [
+            label="Branch and Bound\\nExposed-Site + H-Core"
+        ];
+
+        Continue [
+            label="Additional Beam Search\\nIf needed"
+        ];
+
+        REMC [
+            label="Replica Exchange Monte Carlo"
+        ];
 
         Output [
-            label="Best Protein Structure",
+            label="Best Valid Structure",
             fillcolor="#065f46"
         ];
 
-        Stats [label="Statistics and Convergence"];
+        Input -> HP -> Bounds -> Strategy;
 
-        Input -> Convert -> Select;
+        Strategy -> Short -> BeamShort;
+        Strategy -> Medium -> BeamMedium;
+        Strategy -> Long -> BeamLong;
 
-        Select -> Short -> Exact;
-        Select -> Medium -> Anchor;
-        Select -> Long -> REMC;
+        BeamShort -> Exact -> Continue;
+        BeamMedium -> REMC;
+        BeamLong -> REMC;
 
-        Exact -> Output;
-        Anchor -> Output;
+        Continue -> Output;
         REMC -> Output;
-
-        Output -> Stats;
     }
     """)
 
-    components = {
+    st.subheader("Individual Algorithms")
+
+    algorithms = {
         "Sparse Beam Search":
-            "Heuristic exploration with a limited beam width.",
-        "Branch-and-Bound":
-            "Pruning using admissible contact bounds.",
-        "Exact DFS":
-            "Optimality certification for short proteins.",
-        "Anchored Beam":
-            "Bidirectional construction for eligible sequences.",
+            "Keeps the most promising configurations "
+            "at each search level.",
+
+        "Branch and Bound":
+            "Explores configurations using DFS and "
+            "eliminates branches that cannot improve "
+            "the current best solution.",
+
         "Replica Exchange Monte Carlo":
-            "Local optimization with multiple temperatures.",
-        "Pull and Pivot Moves":
-            "Transformations of complete protein structures.",
-        "Sparse Bitsets":
-            "Memory-efficient occupancy representation.",
-        "Geometric Upper Bound":
-            "A mathematical upper bound on H-H contacts."
+            "Uses multiple temperature replicas "
+            "and local transformations to improve "
+            "candidate structures."
     }
 
-    for title, explanation in components.items():
-
+    for title, description in algorithms.items():
         with st.expander(title):
+            st.write(description)
 
-            st.write(explanation)
+    st.subheader("Search-Space Optimization")
+
+    techniques = {
+        "MINWALK Upper Bound":
+            "A geometric upper bound on the number "
+            "of possible hydrophobic contacts.",
+
+        "Exposed-Site Pruning":
+            "Limits future contacts using available "
+            "positions around hydrophobic residues.",
+
+        "H-Core Pruning":
+            "Uses geometric restrictions of the "
+            "hydrophobic core to tighten the bound.",
+
+        "Symmetry Reduction":
+            "Avoids exploring equivalent rotated "
+            "or reflected configurations.",
+
+        "Sparse Bitsets":
+            "Represent occupied lattice positions "
+            "using compact bit blocks."
+    }
+
+    for title, description in techniques.items():
+        with st.expander(title):
+            st.write(description)
 
     st.caption(
-        "Anchored Beam is enabled for eligible "
-        "medium-length sequences with H-rich endpoints."
+        "AHPFO combines heuristic search, exact search "
+        "and stochastic local optimization according "
+        "to protein length. Anchored Beam is optional "
+        "for eligible medium-length sequences."
     )
 
 st.divider()
 
 st.caption(
-    "AHPFO | AI-Based Protein Structure Prediction "
+    "AI-Based Protein Structure Prediction "
     "and Optimization | 2D HP Model"
 )

@@ -1,6 +1,5 @@
 // AHPFO: Adaptive Hybrid Protein Folding Optimization
 
-
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -57,7 +56,6 @@ struct Counts {
     }
 };
 
-
 // Store only the occupied 64-cell blocks.
 struct SparseBits {
     vector<pair<int, uint64_t>> parts;
@@ -95,33 +93,10 @@ struct SparseBits {
     }
 };
 
-// Projection-based geometric bound.
-struct BeamCoreProjection {
-
-    SparseBits rows, cols;
-
-    int r = 0;
-    int c = 0;
-
-    void add(int x, int y) {
-
-        if (!rows.has(y)) {
-            rows.set(y);
-            ++r;
-        }
-
-        if (!cols.has(x)) {
-            cols.set(x);
-            ++c;
-        }
-    }
-};
-
 struct State {
     vector<int> coords;
     SparseBits occupied, hydrophobic;
 
-    BeamCoreProjection core;
     int contacts=0, open_even=0, open_odd=0;
     int hc=0, hx=0, hy=0, hs=0;
     bool turned=false;
@@ -133,7 +108,6 @@ struct Candidate {
     bool turned;
     size_t order;
 };
-
 
 struct ProfileCounters {
 
@@ -154,14 +128,12 @@ struct ProfileCounters {
     uint64_t complete = 0;
 };
 
-
 struct ProfilePoint {
 
     double seconds;
     int contacts;
     const char* phase;
 };
-
 
 struct Profile {
 
@@ -201,9 +173,7 @@ struct Profile {
     }
 };
 
-
 static Profile profile;
-
 
 struct Search {
     string seq;
@@ -220,100 +190,6 @@ struct Search {
 
     int best_contacts=0, restarts=0, complete=0;
     bool warm_used=false;
-
-    bool use_beam_core=false;
-
-    vector<unsigned char> core_selected;
-    vector<int> core_semi;
-
-    int core_area=0;
-    int core_base=0;
-
-    void enable_beam_core() {
-
-        use_beam_core=true;
-
-        core_selected.assign(n, 0);
-
-        int h=0;
-        int hh=0;
-
-        for (int i=0; i<n; ++i) {
-
-            bool singlet =
-                i>0 &&
-                i+1<n &&
-                seq[i]=='P' &&
-                seq[i-1]=='H' &&
-                seq[i+1]=='H';
-
-            core_selected[i] =
-                seq[i]=='H' || singlet;
-
-            core_area += core_selected[i];
-
-            h += seq[i]=='H';
-
-            hh +=
-                i>0 &&
-                seq[i]=='H' &&
-                seq[i-1]=='H';
-        }
-
-        core_base=2*h-hh;
-
-        int d=core_area+1;
-
-        core_semi.assign(
-            d*d,
-            2*core_area+1
-        );
-
-        // Dynamic programming table.
-
-        for (int r=core_area; r>=0; --r) {
-
-            for (int c=core_area; c>=0; --c) {
-
-                int& v=core_semi[r*d+c];
-
-                if (r*c>=core_area)
-                    v=r+c;
-
-                if (r<core_area)
-                    v=min(
-                        v,
-                        core_semi[(r+1)*d+c]
-                    );
-
-                if (c<core_area)
-                    v=min(
-                        v,
-                        core_semi[r*d+c+1]
-                    );
-            }
-        }
-    }
-
-    int beam_core_upper(
-        const State& s,
-        int i,
-        int q
-    ) const {
-
-        int r=s.core.r;
-        int c=s.core.c;
-
-        if (core_selected[i]) {
-
-            r += !s.core.rows.has(q/side);
-
-            c += !s.core.cols.has(q%side);
-        }
-
-        return core_base
-            - core_semi[r*(core_area+1)+c];
-    }
 
     Search(
         string s,
@@ -401,8 +277,6 @@ struct Search {
     State initial() const {
         State s;
 
-        
-
         s.coords.push_back(pos(0,0));
 
         if(n>1)
@@ -411,9 +285,6 @@ struct Search {
         for(int i=0;i<int(s.coords.size());++i) {
             int p=s.coords[i];
             set(s.occupied,p);
-
-            if (use_beam_core && core_selected[i])
-                s.core.add(p%side,p/side);
 
             if(seq[i]=='H') {
                 set(s.hydrophobic,p);
@@ -542,12 +413,6 @@ struct Search {
                             })
                         );
 
-                        if (use_beam_core)
-                            upper=min(
-                                upper,
-                                beam_core_upper(s,i,q)
-                            );
-
                         if(upper<=best_contacts) {
                             ++counts.bounded;
                             continue;
@@ -604,7 +469,6 @@ struct Search {
                 candidates.size()
             );
 
-            
             auto better = [](
                 const Candidate& a,
                 const Candidate& b
@@ -643,17 +507,6 @@ struct Search {
                 child.coords.push_back(c.pos);
                 set(child.occupied,c.pos);
 
-                if (
-                    use_beam_core &&
-                    bounded &&
-                    core_selected[i]
-                ) {
-                    child.core.add(
-                        c.pos%side,
-                        c.pos/side
-                    );
-                }
-
                 if(is_h)
                     set(child.hydrophobic,c.pos);
 
@@ -672,7 +525,6 @@ struct Search {
             states=move(next);
         }
 
-        
         profile.sparse_complete += states.size();
 
         if(bounded)
@@ -755,23 +607,6 @@ struct Search {
         cout<<'\n';
     }
 };
-
-
-
-
-#include <algorithm>
-#include <chrono>
-#include <cmath>
-#include <cstdint>
-#include <iomanip>
-#include <iostream>
-#include <stdexcept>
-#include <string>
-#include <utility>
-#include <vector>
-
-using namespace std;
-using Clock = chrono::steady_clock;
 
 // MINWALK-inspired geometric bound.
 struct CoreBound {
@@ -1316,7 +1151,6 @@ struct Exact {
                 continue;
             }
 
-            
             ++profile.exact.valid;
 
             int y = q / side - off;
@@ -1490,11 +1324,38 @@ struct Exact {
     }
 };
 
+struct HybridOptions {
+    bool minwalk = false;
+    bool exposed = false;
+    bool core = false;
+};
 
+// Configure the experimental variants.
+bool configure_hybrid(
+    const string& mode,
+    HybridOptions& options
+) {
+    options = HybridOptions{};
 
+    if (mode == "AHPFO")
+        return true;
 
+    options.minwalk = true;
 
-int run_short(int argc, char** argv, bool use_minwalk = false, bool use_exposed = false, bool use_core = false) {
+    if (mode == "AHPFO_MW_BOUND")
+        return true;
+
+    options.exposed = true;
+
+    if (mode == "AHPFO_MW_EXPOSED")
+        return true;
+
+    options.core = true;
+
+    return mode == "AHPFO_MW_CORE";
+}
+
+int run_short(int argc, char** argv, const HybridOptions& options) {
 
     try {
 
@@ -1545,7 +1406,7 @@ int run_short(int argc, char** argv, bool use_minwalk = false, bool use_exposed 
 
         int certified_ub = parity;
 
-        if (use_minwalk) {
+        if (options.minwalk) {
             certified_ub = min(
                 parity,
                 minwalk_area_bound(seq)
@@ -1593,15 +1454,15 @@ int run_short(int argc, char** argv, bool use_minwalk = false, bool use_exposed 
                     exact_end - beam.elapsed()
                 );
 
-                if (use_minwalk) {
+                if (options.minwalk) {
                     ex.upper = min(
                         ex.upper,
                         certified_ub
                     );
                 }
 
-                ex.use_exposed = use_exposed;
-                ex.use_core = use_core;
+                ex.use_exposed = options.exposed;
+                ex.use_core = options.core;
 
                 // Reuse Sparse solution as incumbent.
                 ex.best = beam.best_contacts;
@@ -1682,7 +1543,7 @@ int run_short(int argc, char** argv, bool use_minwalk = false, bool use_exposed 
                 }
             }
 
-            if (use_minwalk)
+            if (options.minwalk)
                 beam.bound = certified_ub;
 
             // PHASE 3: Continue heuristic search
@@ -1710,7 +1571,7 @@ int run_short(int argc, char** argv, bool use_minwalk = false, bool use_exposed 
             );
         }
 
-        if (use_minwalk)
+        if (options.minwalk)
             beam.bound = parity;
 
         beam.output();
@@ -1739,15 +1600,10 @@ int run_short(int argc, char** argv, bool use_minwalk = false, bool use_exposed 
     return 0;
 }
 
-
-
-
-
 struct Replica {
     vector<int> p;
     int contacts;
 };
-
 
 struct Tempering {
 
@@ -1758,7 +1614,6 @@ struct Tempering {
     vector<int> seen, index;
 
     int stamp = 0;
-    bool use_delta = false;
 
     mt19937_64 rng;
 
@@ -1769,7 +1624,6 @@ struct Tempering {
     uint64_t accepted = 0;
     uint64_t swaps = 0;
 
-
     Tempering(const string& s, uint64_t seed)
         : seq(s),
           n(int(s.size())),
@@ -1779,11 +1633,9 @@ struct Tempering {
           index(side * side, 0),
           rng(seed) {}
 
-
     int rand_int(int k) {
         return int(rng() % uint64_t(k));
     }
-
 
     bool adjacent(int a, int b) const {
 
@@ -1792,16 +1644,10 @@ struct Tempering {
         return d == 1 || d == side;
     }
 
-
     bool empty(
         const vector<int>& p,
         int q
     ) const {
-
-        if (use_delta) {
-            return inside_grid(q)
-                && seen[q] != stamp;
-        }
 
         return find(
             p.begin(),
@@ -1809,7 +1655,6 @@ struct Tempering {
             q
         ) == p.end();
     }
-
 
     int direction(int k) const {
 
@@ -1819,7 +1664,6 @@ struct Tempering {
 
         return dirs[k];
     }
-
 
     // Normalize translation and independently
     // validate every generated conformation.
@@ -1893,159 +1737,10 @@ struct Tempering {
         return score;
     }
 
-
-    // Occupancy of the currently active replica.
-    void rebuild_occupancy(const vector<int>& p) {
-        if (++stamp == 2147483647) {
-            fill(seen.begin(), seen.end(), 0);
-            stamp = 1;
-        }
-
-        for (int i = 0; i < n; ++i) {
-            seen[p[i]] = stamp;
-            index[p[i]] = i;
-        }
-    }
-
-    bool inside_grid(int q) const {
-        return q >= side
-            && q < side * (side - 1)
-            && q % side != 0
-            && q % side != side - 1;
-    }
-
-    // Count every affected contact exactly once.
-    int affected_contacts(
-        const vector<int>& p,
-        const vector<int>& old,
-        const vector<int>& candidate,
-        const vector<int>& moved
-    ) const {
-
-        int count = 0;
-
-        for (int i : moved) {
-
-            if (seq[i] != 'H')
-                continue;
-
-            for (int d = 0; d < 4; ++d) {
-
-                int q = p[i] + direction(d);
-
-                if (seen[q] != stamp)
-                    continue;
-
-                int j = index[q];
-
-                if (seq[j] != 'H' || abs(i - j) <= 1)
-                    continue;
-
-                if (j < i && old[j] != candidate[j])
-                    continue;
-
-                ++count;
-            }
-        }
-
-        return count;
-    }
-
-    // Restore occupancy after rejected proposals.
-    void rollback_delta(
-        const vector<int>& old,
-        const vector<int>& candidate,
-        const vector<int>& moved
-    ) {
-
-        for (int i : moved) {
-
-            int q = candidate[i];
-
-            if (seen[q] == stamp && index[q] == i)
-                seen[q] = 0;
-        }
-
-        for (int i : moved) {
-
-            seen[old[i]] = stamp;
-
-            index[old[i]] = i;
-        }
-    }
-
-    // Incremental contact evaluation.
-    int evaluate_delta(
-        const vector<int>& old,
-        const vector<int>& candidate,
-        int old_score,
-        const vector<int>& moved
-    ) {
-
-        for (int i : moved) {
-
-            int q = candidate[i];
-
-            if (!inside_grid(q))
-                return -1;
-
-            if (
-                i > 0 &&
-                !adjacent(q, candidate[i - 1])
-            )
-                return -1;
-
-            if (
-                i + 1 < n &&
-                !adjacent(q, candidate[i + 1])
-            )
-                return -1;
-        }
-
-        int lost = affected_contacts(
-            old,
-            old,
-            candidate,
-            moved
-        );
-
-        for (int i : moved)
-            seen[old[i]] = 0;
-
-        for (int i : moved) {
-
-            int q = candidate[i];
-
-            if (seen[q] == stamp) {
-
-                rollback_delta(
-                    old,
-                    candidate,
-                    moved
-                );
-
-                return -1;
-            }
-
-            seen[q] = stamp;
-
-            index[q] = i;
-        }
-
-        return old_score - lost
-            + affected_contacts(
-                candidate,
-                old,
-                candidate,
-                moved
-            );
-    }
-
     bool inside(int i) const {
 
         return i >= 0 && i < n;
     }
-
 
     // Pull moves in both chain directions.
 
@@ -2153,7 +1848,6 @@ struct Tempering {
         return true;
     }
 
-
     // Secondary neighborhood:
     // rotate a segment around a pivot.
 
@@ -2199,7 +1893,6 @@ struct Tempering {
         return true;
     }
 
-
     void run(
         Search& beam,
         double seconds
@@ -2221,8 +1914,6 @@ struct Tempering {
 
         vector<int> start(n);
         vector<int> q(n);
-        vector<int> moved;
-        moved.reserve(n);
 
         int bx = beam.xof(beam.best[0]);
         int by = beam.yof(beam.best[0]);
@@ -2262,9 +1953,6 @@ struct Tempering {
 
             for (int k = 0; k < R; ++k) {
 
-                if (use_delta)
-                    rebuild_occupancy(r[k].p);
-
                 for (
                     int step = 0;
                     step < 16;
@@ -2295,43 +1983,10 @@ struct Tempering {
                         continue;
                     }
 
-                    bool incremental = false;
-
-                    int c;
-
-                    if (use_delta) {
-
-                        moved.clear();
-
-                        for (int i = 0; i < n; ++i) {
-
-                            if (q[i] != r[k].p[i])
-                                moved.push_back(i);
-                        }
-
-                        incremental =
-                            q[0] == r[k].p[0]
-                            && moved.size() <= size_t(n / 2);
-                    }
-
-                    if (incremental) {
-
-                        c = evaluate_delta(
-                            r[k].p,
-                            q,
-                            r[k].contacts,
-                            moved
-                        );
-
-                    } else {
-
-                        c = evaluate(q);
-                    }
+                    int c = evaluate(q);
 
                     if (c < 0) {
 
-                        if (use_delta && !incremental)
-                            rebuild_occupancy(r[k].p);
                         ++profile.remc_invalid;
                         continue;
                     }
@@ -2355,16 +2010,6 @@ struct Tempering {
 
                         ++accepted;
 
-                    } else if (use_delta) {
-
-                        if (incremental)
-                            rollback_delta(
-                                r[k].p,
-                                q,
-                                moved
-                            );
-                        else
-                            rebuild_occupancy(r[k].p);
                     }
 
                     // Preserve global best solution.
@@ -2417,8 +2062,6 @@ struct Tempering {
     }
 };
 
-
-
 struct AnchorState {
 
     vector<int> path;
@@ -2436,7 +2079,6 @@ struct AnchorCandidate {
     int parent, p, score;
     int hc, hx, hy, hs;
 };
-
 
 bool anchor_grow(
     Search& s,
@@ -2547,7 +2189,6 @@ bool anchor_grow(
                     continue;
                 }
 
-                
                 ++profile.anchor.valid;
 
                 int px = s.xof(q);
@@ -2594,8 +2235,6 @@ bool anchor_grow(
                     ++profile.anchor.trapped;
                     continue;
                 }
-
-                
 
                 // Exclude covalent backbone bonds.
 
@@ -2672,7 +2311,6 @@ bool anchor_grow(
             );
         }
 
-        
         profile.anchor.beam += cands.size() - keep;
 
         cands.resize(keep);
@@ -2714,7 +2352,6 @@ bool anchor_grow(
 
     // Preserve the best complete structure.
 
-    
     profile.anchor.complete += states.size();
 
     for (auto& v : states) {
@@ -2729,7 +2366,6 @@ bool anchor_grow(
 
     return true;
 }
-
 
 void run_anchored(
     Search& s,
@@ -2806,9 +2442,7 @@ void run_anchored(
     s.deadline_s = old_deadline;
 }
 
-
-
-int run_long(int argc, char** argv, bool use_minwalk = false, bool use_beam_core = false, bool use_adaptive = false, bool use_incremental = false) {
+int run_long(int argc, char** argv, const HybridOptions& options) {
 
     try {
 
@@ -2862,7 +2496,6 @@ int run_long(int argc, char** argv, bool use_minwalk = false, bool use_beam_core
             .07
         );
 
-        
         const int parity_bound = beam.bound;
 
         int h = 0;
@@ -2896,7 +2529,7 @@ int run_long(int argc, char** argv, bool use_minwalk = false, bool use_beam_core
             geometric_bound
         );
 
-        if (use_minwalk) {
+        if (options.minwalk) {
             tight_bound = min(
                 tight_bound,
                 minwalk_area_bound(seq)
@@ -2906,74 +2539,7 @@ int run_long(int argc, char** argv, bool use_minwalk = false, bool use_beam_core
         // Stronger bound for pruning and early stopping.
         beam.bound = tight_bound;
 
-        if (use_beam_core)
-            beam.enable_beam_core();
-
-        if (!use_adaptive) {
-
-            beam.run(
-                width,
-                restarts,
-                true,
-                seed
-            );
-
-        } else if (beam.best_contacts < tight_bound) {
-
-            // Absolute deadlines relative
-            // to beam.start.
-
-            const bool long_protein =
-                beam.n > 64;
-
-            const double probe_share =
-                long_protein ? .35 : .15;
-
-            beam.deadline_s =
-                budget * probe_share;
-
-            beam.run(
-                width,
-                restarts,
-                true,
-                seed
-            );
-
-            const int gap = max(
-                0,
-                tight_bound - beam.best_contacts
-            );
-
-            if (gap > 0) {
-
-                double beam_share;
-
-                if (long_protein) {
-
-                    beam_share =
-                        gap <= 2 ? .45 :
-                        gap <= 5 ? .60 :
-                                   .70;
-
-                } else {
-
-                    beam_share =
-                        gap <= 2 ? .20 :
-                        gap <= 5 ? .25 :
-                                   .30;
-                }
-
-                beam.deadline_s =
-                    budget * beam_share;
-
-                beam.run(
-                    width,
-                    restarts,
-                    false,
-                    seed
-                );
-            }
-        }
+        beam.run(width, restarts, true, seed);
 
         // Phase 2: Replica Exchange.
 
@@ -2981,9 +2547,7 @@ int run_long(int argc, char** argv, bool use_minwalk = false, bool use_beam_core
             seq,
             seed ^ 0x9e3779b97f4a7c15ULL
         );
-        mc.use_delta = use_incremental;
 
-        
         run_anchored(
             beam,
             width,
@@ -2995,7 +2559,6 @@ int run_long(int argc, char** argv, bool use_minwalk = false, bool use_beam_core
             budget
         );
 
-        
         if (beam.best_contacts > tight_bound) {
             throw runtime_error(
                 "Geometric upper bound violated"
@@ -3007,7 +2570,6 @@ int run_long(int argc, char** argv, bool use_minwalk = false, bool use_beam_core
 
         beam.output();
 
-
         cout << "CERTIFICATE "
              << (
                  beam.best_contacts == tight_bound
@@ -3017,7 +2579,6 @@ int run_long(int argc, char** argv, bool use_minwalk = false, bool use_beam_core
              << ' '
              << tight_bound
              << " 0\n";
-
 
         cout << "REMC "
              << mc.attempts << ' '
@@ -3037,9 +2598,7 @@ int run_long(int argc, char** argv, bool use_minwalk = false, bool use_beam_core
     }
 }
 
-
-
-int solver_main(int argc, char** argv, bool use_minwalk = false, bool use_exposed = false, bool use_core = false, bool use_beam_core = false, bool use_adaptive = false, bool use_incremental = false) {
+int solver_main(int argc, char** argv, const HybridOptions& options) {
 
     if (argc != 6) {
 
@@ -3057,7 +2616,7 @@ int solver_main(int argc, char** argv, bool use_minwalk = false, bool use_expose
     // Sparse Beam + Exact DFS + B&B.
 
     if (n <= 30) {
-        return run_short(argc, argv, use_minwalk, use_exposed, use_core);
+        return run_short(argc, argv, options);
     }
 
     // Medium proteins: 20% Beam, 80% REMC.
@@ -3080,13 +2639,190 @@ int solver_main(int argc, char** argv, bool use_minwalk = false, bool use_expose
         nullptr
     };
 
-    return run_long(
-        7,
-        args,
-        use_minwalk,
-        use_beam_core, use_adaptive, use_incremental);
+    return run_long(7, args, options);
 }
 
+int comparison_main(int argc, char** argv) {
+
+    try {
+
+        if (argc != 7) {
+            throw runtime_error(
+                "Usage: hp_compare SEQ SEED WIDTH "
+                "SECONDS RESTARTS MODE"
+            );
+        }
+
+        string seq = argv[1];
+        uint64_t seed = stoull(argv[2]);
+        int width = stoi(argv[3]);
+        double budget = stod(argv[4]);
+        int restarts = stoi(argv[5]);
+        string mode = argv[6];
+
+        if (
+            seq.size() < 3 ||
+            seq.size() > 200 ||
+            width < 1 ||
+            width > 20000 ||
+            !isfinite(budget) ||
+            budget <= 0 ||
+            budget > 600 ||
+            restarts < 1
+        ) {
+            throw runtime_error("Invalid arguments");
+        }
+
+        for (char c : seq) {
+            if (c != 'H' && c != 'P') {
+                throw runtime_error("Only H/P allowed");
+            }
+        }
+
+        // Select the hybrid configuration.
+        HybridOptions options;
+
+        if (configure_hybrid(mode, options)) {
+
+            char* args[] = {
+                argv[0],
+                argv[1],
+                argv[2],
+                argv[3],
+                argv[4],
+                argv[5],
+                nullptr
+            };
+
+            return solver_main(
+                6,
+                args,
+                options
+            );
+        }
+
+        Search beam(
+            seq,
+            seed,
+            budget,
+            .2,
+            .3,
+            .07
+        );
+
+        beam.start = profile.start;
+
+        int certified_ub = beam.bound;
+
+        uint64_t exact_nodes = 0;
+
+        if (mode == "BEAM") {
+
+            beam.run(
+                width,
+                restarts,
+                true,
+                seed
+            );
+
+        } else if (mode == "EXACT") {
+
+            Exact ex(seq, budget);
+
+            ex.start = profile.start;
+
+            ex.path[0] = ex.pos(0, 0);
+            ex.path[1] = ex.pos(1, 0);
+
+            ex.grid[ex.path[0]] =
+                seq[0] == 'H' ? 2 : 1;
+
+            ex.grid[ex.path[1]] =
+                seq[1] == 'H' ? 2 : 1;
+
+            ex.dfs(
+                2,
+                0,
+                seq[0] == 'H' ? 3 : 0,
+                seq[1] == 'H' ? 3 : 0,
+                false
+            );
+
+            exact_nodes = ex.nodes;
+
+            beam.best_contacts = ex.best;
+
+            for (int i = 0; i < beam.n; ++i) {
+
+                int p = ex.best_path[i];
+
+                beam.best[i] = beam.pos(
+                    p % ex.side - ex.off,
+                    p / ex.side - ex.off
+                );
+            }
+
+            certified_ub = (
+                !ex.timed_out ||
+                ex.best == ex.upper
+            )
+                ? ex.best
+                : ex.upper;
+
+        } else if (mode == "REMC") {
+
+            // Standalone REMC starts from a valid
+            // straight chain, without Beam Search.
+
+            Tempering mc(
+                seq,
+                seed ^ 0x9e3779b97f4a7c15ULL
+            );
+
+            mc.run(beam, budget);
+
+            cout << "REMC "
+                 << mc.attempts << ' '
+                 << mc.valid << ' '
+                 << mc.accepted << ' '
+                 << mc.swaps << '\n';
+
+        } else {
+
+            throw runtime_error(
+                "Unknown algorithm mode"
+            );
+        }
+
+        if (beam.best_contacts > certified_ub) {
+            throw runtime_error("Invalid upper bound");
+        }
+
+        beam.output();
+
+        cout << "CERTIFICATE "
+             << (
+                 beam.best_contacts == certified_ub
+                 ? "OPTIMAL"
+                 : "FEASIBLE"
+             )
+             << ' '
+             << certified_ub
+             << ' '
+             << exact_nodes
+             << '\n';
+
+        return 0;
+
+    } catch (const exception& e) {
+
+        cerr << "ERROR "
+             << e.what()
+             << '\n';
+
+        return 1;
+    }
+}
 
 int main(int argc, char** argv) {
 
@@ -3098,7 +2834,7 @@ int main(int argc, char** argv) {
         0.0, 0, "START"
     });
 
-    int rc = solver_main(argc, argv);
+    int rc = comparison_main(argc, argv);
 
     if (rc != 0) {
         return rc;

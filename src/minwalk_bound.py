@@ -12,7 +12,29 @@ def ceil_sqrt(value: int) -> int:
     root = isqrt(value)
     return root + (root * root != value)
 
-from src.algorithms.beam_search import contact_upper_bound
+
+def contact_upper_bound(sequence: str) -> int:
+    """Calculate the parity-based H-H contact upper bound."""
+
+    if not sequence or any(c not in "HP" for c in sequence):
+        raise ValueError(
+            "Sequence must be nonempty and contain only H/P"
+        )
+
+    if len(sequence) < 3:
+        return 0
+
+    capacities = [0, 0]
+    last = len(sequence) - 1
+
+    for i, aa in enumerate(sequence):
+        if aa == "H":
+            capacities[i % 2] += (
+                3 if i in (0, last) else 2
+            )
+
+    return min(capacities)
+
 
 
 def minwalk_upper_bound(sequence: str) -> int:

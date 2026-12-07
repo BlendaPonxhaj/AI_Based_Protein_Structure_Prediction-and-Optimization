@@ -12,7 +12,7 @@ import psutil
 from src.protein import Protein
 from src.energy import energy
 from src.validation import is_valid
-from src.algorithms.beam_search import contact_upper_bound
+from src.minwalk_bound import contact_upper_bound
 from src.profile_stats import parse_stats
 
 
@@ -25,7 +25,7 @@ BINARY = (
 AMINO_ACIDS = frozenset("ACDEFGHIKLMNPQRSTVWY")
 HYDROPHOBIC = frozenset("ACFILMVWY")
 
-METHODS = ("AHPFO", "BEAM", "EXACT", "REMC", "AHPFO_MW_BOUND", "AHPFO_MW_EXPOSED", "AHPFO_MW_CORE", "AHPFO_MW_BEAM", "AHPFO_MW_ADAPTIVE", "AHPFO_MW_INCREMENTAL")
+METHODS = ("AHPFO", "BEAM", "EXACT", "REMC", "AHPFO_MW_BOUND", "AHPFO_MW_EXPOSED", "AHPFO_MW_CORE")
 
 
 def normalize(sequence):

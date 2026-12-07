@@ -1,79 +1,74 @@
-from src.algorithms.genetic_algorithm import run as ga
-from src.algorithms.simulated_annealing import run as sa
-from src.validation import is_valid
+
+import pytest
+
+from src.algorithms.ahpfo import run, to_hp
 from src.energy import energy
-from src.moves import random_protein
-from src.ml.ml_guided_search import run as guided_search
+from src.validation import is_valid
 
 
-def test_both_algorithms():
-    for algorithm in (ga, sa):
-
-        if algorithm is ga:
-            parameters = {
-                "population_size": 10,
-                "generations": 7
-            }
-        else:
-            parameters = {
-                "steps": 100
-            }
-
-        protein, history, evaluations = algorithm(
-            "HPPHHPHHPH",
-            seed=9,
-            **parameters
-        )
-
-        assert is_valid(protein)
-        assert energy(protein) == history[-1]
-
-        assert all(
-            history[i] >= history[i + 1]
-            for i in range(len(history) - 1)
-        )
-
-        assert evaluations > 0
-
-import random
-from src.algorithms.local_search import improve
+ALGORITHMS = (
+    "BEAM",
+    "EXACT",
+    "REMC",
+    "AHPFO_MW_CORE"
+)
 
 
-def test_local_search():
-    rng = random.Random(42)
-
-    start = random_protein(
-        "HPHHPHPHHP",
-        rng
-    )
-
-    improved, evaluations = improve(
-        start,
-        rng,
-        steps=100
-    )
-
-    assert is_valid(improved)
-    assert energy(improved) <= energy(start)
-    assert evaluations >= 1
-    from src.ml.ml_guided_search import run as guided_search
-
-
-def test_search_without_ml():
-    protein, history, evaluations = guided_search(
-        "HPHHPHPHHP",
+@pytest.mark.parametrize("algorithm", ALGORITHMS)
+@pytest.mark.parametrize(
+    "sequence, expected_contacts",
+    [
+        ("HHHH", 1),
+        ("PPPP", 0)
+    ]
+)
+def test_known_structures(
+    algorithm,
+    sequence,
+    expected_contacts
+):
+    result = run(
+        sequence,
+        algorithm=algorithm,
         seed=42,
-        rounds=20,
-        pool_size=6,
-        top_k=2,
-        use_ml=False
+        seconds=0.5,
+        beam_width=100
     )
 
-    assert is_valid(protein)
-    assert energy(protein) == history[-1]
-    assert evaluations >= 1
+    assert is_valid(result.protein)
+    assert result.protein.sequence == sequence
+    assert result.contacts == expected_contacts
+    assert result.energy == energy(result.protein)
 
-    assert all(
-        history[i] >= history[i + 1]
-        for i in range(len(history) - 1)
+    assert (
+        0 <= result.contacts
+        <= result.certified_upper
+        <= result.upper_bound
     )
+
+    if result.optimal:
+        assert result.contacts == result.certified_upper
+
+
+def test_amino_acid_conversion():
+    assert to_hp("ACDE", "amino") == "HHPP"
+
+
+def test_interaction_strength():
+    result = run(
+        "HHHH",
+        algorithm="AHPFO_MW_CORE",
+        interaction_strength=2.5
+    )
+
+    assert result.contacts == 1
+    assert result.energy == -2.5
+
+
+@pytest.mark.parametrize(
+    "sequence",
+    ["", "HP", "HELLO"]
+)
+def test_invalid_sequence(sequence):
+    with pytest.raises(ValueError):
+        run(sequence)
