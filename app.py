@@ -1,4 +1,4 @@
-
+import tracemalloc
 from pathlib import Path
 
 import matplotlib.pyplot as plt
@@ -10,6 +10,7 @@ from src.algorithms.solver import METHODS, solve
 from src.minwalk_bound import minwalk_upper_bound
 from src.protein import is_valid, to_hp
 
+
 ALGORITHMS = {
     "EXACT": "Branch and Bound",
     "BEAM": "Beam Search",
@@ -19,7 +20,7 @@ ALGORITHMS = {
 RESULTS = Path(__file__).resolve().parent / "results" / "final"
 
 
-def show_structure(results, hp, reference):
+def show_structure(results, hp, reference, strength, memory):
     method = st.selectbox(
         "Displayed algorithm",
         list(results),
@@ -29,14 +30,26 @@ def show_structure(results, hp, reference):
     result = results[method]
 
     metrics = [
-        ("Energy", result.energy),
+        ("Energy", f"{strength * result.energy:.2f}"),
         ("H-H contacts", result.contacts),
         ("Certified upper bound", result.certified_upper),
         ("Runtime", f"{result.seconds:.4f} s"),
     ]
 
-    for column, (label, value) in zip(st.columns(4), metrics):
+    if method in memory:
+        metrics.append(
+            ("Peak Python memory", f"{memory[method]:.3f} MiB")
+        )
+
+    for column, (label, value) in zip(
+        st.columns(len(metrics)), metrics
+    ):
         column.metric(label, value)
+
+    if method in memory:
+        st.caption(
+            "Memory measured in a separate profiled execution."
+        )
 
     if result.optimal:
         st.success("Optimal solution certified.")
@@ -52,7 +65,8 @@ def show_structure(results, hp, reference):
 
     st.write(
         f"**HP sequence:** `{hp}` · "
-        f"**Length:** {len(hp)}"
+        f"**Length:** {len(hp)} · "
+        f"**Interaction strength:** {strength:g}"
     )
 
     coords = result.protein.coords
@@ -65,14 +79,13 @@ def show_structure(results, hp, reference):
         linewidth=2
     )
 
-    # Draw non-bonded H-H contacts.
     positions = {
         point: i
         for i, point in enumerate(coords)
     }
 
+    # Draw non-bonded H-H contacts.
     for i, (x, y) in enumerate(coords):
-
         if hp[i] != "H":
             continue
 
@@ -99,7 +112,6 @@ def show_structure(results, hp, reference):
         ("H", "#dc2626"),
         ("P", "#2563eb")
     ]:
-
         points = [
             p for aa, p in zip(hp, coords)
             if aa == residue
@@ -128,7 +140,6 @@ def show_structure(results, hp, reference):
     )
 
     with st.expander("Protein coordinates"):
-
         st.dataframe(pd.DataFrame([
             {
                 "Index": i + 1,
@@ -140,7 +151,7 @@ def show_structure(results, hp, reference):
         ]), hide_index=True)
 
 
-def show_comparison(results, hp, reference):
+def show_comparison(results, hp, reference, strength, memory):
     st.header("Live algorithm comparison")
 
     upper = minwalk_upper_bound(hp)
@@ -148,11 +159,10 @@ def show_comparison(results, hp, reference):
     rows = []
 
     for method, result in results.items():
-
         row = {
             "Algorithm": ALGORITHMS[method],
             "Contacts": result.contacts,
-            "Energy": result.energy,
+            "Energy": strength * result.energy,
             "Time (s)": result.seconds,
             "Time to best (s)": result.time_to_best_s,
             "Bound ratio (%)": (
@@ -163,6 +173,9 @@ def show_comparison(results, hp, reference):
             "Valid": is_valid(result.protein),
             "Optimal": result.optimal,
         }
+
+        if method in memory:
+            row["Peak Python memory (MiB)"] = memory[method]
 
         if reference:
             row["Reference ratio (%)"] = (
@@ -175,19 +188,32 @@ def show_comparison(results, hp, reference):
 
     st.dataframe(table.round(4))
 
-    for title, metric in [
+    charts = [
         ("Solution quality", "Contacts"),
+        ("Final energy", "Energy"),
         ("Execution time", "Time (s)"),
         ("Time to best", "Time to best (s)")
-    ]:
+    ]
 
+    if memory:
+        charts.append(
+            ("Memory consumption", "Peak Python memory (MiB)")
+        )
+
+    for title, metric in charts:
         st.subheader(title)
         st.bar_chart(table[metric])
 
-    st.caption(
-        "Live execution does not trace memory. "
-        "Peak process RAM is reported in the benchmark tab."
-    )
+    if memory:
+        st.caption(
+            "Memory is measured in a separate execution using "
+            "tracemalloc. Profiling changes search speed and may "
+            "change the explored states. Runtime and solution "
+            "quality come from the unprofiled execution. "
+            "Python allocations are not total process RAM."
+        )
+    else:
+        st.caption("Memory profiling is disabled for this run.")
 
     # Convergence analysis.
     st.subheader("Energy convergence")
@@ -195,12 +221,12 @@ def show_comparison(results, hp, reference):
     fig, ax = plt.subplots()
 
     for method, result in results.items():
-
         times, contacts = zip(*result.convergence)
 
         ax.step(
             [*times, result.seconds],
-            [-c for c in contacts] + [result.energy],
+            [-strength * c for c in contacts]
+            + [strength * result.energy],
             where="post",
             label=ALGORITHMS[method]
         )
@@ -299,8 +325,13 @@ def show_benchmark():
         "A running benchmark may be incomplete."
     )
 
+    st.caption(
+        "Recorded benchmark energy uses interaction strength = 1."
+    )
+
     metrics = {
         "H-H contacts": "contacts",
+        "Energy": "energy",
         "Upper bound ratio (%)": "bound_ratio",
         "Reference ratio (%)": "reference_ratio",
         "Runtime (s)": "runtime_s",
@@ -397,12 +428,15 @@ digraph {
 
     st.subheader("Energy function")
 
-    st.latex(r"E(S)=-C_{HH}(S)")
+    st.latex(r"E(S)=-\varepsilon C_{HH}(S),\quad\varepsilon>0")
 
     st.write(
         "Only non-consecutive adjacent H-H pairs count. "
-        "Invalid overlapping or disconnected "
-        "structures are rejected."
+        "Invalid overlapping or disconnected structures "
+        "are rejected. Interaction strength scales the reported "
+        "energy. The search and REMC temperatures remain in "
+        "normalized contact units, so positive interaction "
+        "strength does not change the objective ordering."
     )
 
     st.subheader("Theoretical complexity")
@@ -428,6 +462,17 @@ digraph {
     )
 
 
+def measure_memory(hp, method, seconds, width, seed):
+    tracemalloc.start()
+
+    try:
+        solve(hp, method, seconds, width, seed)
+        _, peak = tracemalloc.get_traced_memory()
+        return peak / 1024**2
+    finally:
+        tracemalloc.stop()
+
+
 # APPLICATION
 
 st.set_page_config(
@@ -443,8 +488,8 @@ st.caption(
     "2D Hydrophobic-Polar Model · Pure Python"
 )
 
-with st.sidebar:
 
+with st.sidebar:
     st.header("Input parameters")
 
     presets = {
@@ -467,7 +512,6 @@ with st.sidebar:
     sequence, reference = presets[preset]
 
     if preset == "Custom sequence":
-
         mode = st.radio(
             "Input mode",
             ["hp", "amino"],
@@ -504,9 +548,27 @@ with st.sidebar:
         1, 1000, 300
     )
 
+    strength = st.number_input(
+        "Interaction strength",
+        min_value=0.1,
+        max_value=10.0,
+        value=1.0,
+        step=0.1
+    )
+
     seed = st.number_input(
         "Random seed",
         0, 1000000, 1
+    )
+
+    profile_memory = st.checkbox(
+        "Measure Python memory",
+        value=True
+    )
+
+    st.caption(
+        "Memory profiling adds a separate execution "
+        "per algorithm with the same time budget."
     )
 
     execute = st.button(
@@ -516,7 +578,6 @@ with st.sidebar:
 
 
 if execute:
-
     try:
         hp = to_hp(sequence, mode)
 
@@ -526,7 +587,6 @@ if execute:
             )
 
         with st.spinner("Optimizing protein structure..."):
-
             results = {
                 method: solve(
                     hp, method, seconds, width, seed
@@ -534,13 +594,26 @@ if execute:
                 for method in methods
             }
 
+        memory = {}
+
+        if profile_memory:
+            with st.spinner("Measuring memory consumption..."):
+                memory = {
+                    method: measure_memory(
+                        hp, method, seconds, width, seed
+                    )
+                    for method in methods
+                }
+
         st.session_state["last_run"] = (
             results,
             hp,
             reference,
             seconds,
             width,
-            seed
+            seed,
+            strength,
+            memory
         )
 
     except ValueError as error:
@@ -556,35 +629,35 @@ structure, comparison, benchmark, architecture = st.tabs([
 
 last_run = st.session_state.get("last_run")
 
-if last_run:
-
+if last_run and len(last_run) == 8:
     (
         results,
         hp,
         reference,
         budget,
         beam_width,
-        run_seed
+        run_seed,
+        run_strength,
+        memory
     ) = last_run
 
     with structure:
-
         st.caption(
             f"Last run: {budget:g} s per algorithm · "
-            f"Width {beam_width} · Seed {run_seed}"
+            f"Width {beam_width} · Seed {run_seed} · "
+            f"Interaction strength {run_strength:g}"
         )
 
         show_structure(
-            results, hp, reference
+            results, hp, reference, run_strength, memory
         )
 
     with comparison:
         show_comparison(
-            results, hp, reference
+            results, hp, reference, run_strength, memory
         )
 
 else:
-
     with structure:
         st.info(
             "Select a sequence and run optimization."
@@ -594,6 +667,7 @@ else:
         st.info(
             "Run optimization to compare algorithms."
         )
+
 
 with benchmark:
     show_benchmark()
