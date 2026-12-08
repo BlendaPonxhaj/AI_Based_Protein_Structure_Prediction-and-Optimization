@@ -183,3 +183,8 @@ python -m experiments.benchmark --seconds 2 --repeats 10 --width 300
 
 The results can also be explored interactively through
 the Streamlit application.
+
+
+## Documentation
+
+[Academic Project Report](docs/ProteinOptimization.pdf)
