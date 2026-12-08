@@ -573,3 +573,8 @@ a shared, transparent optimization framework.
   *A replica exchange Monte Carlo algorithm for protein
   folding in the HP model.*
   https://doi.org/10.1186/1471-2105-8-342
+
+
+## Documentation
+
+[Academic Project Report (PDF)](docs/Protein2D.pdf)
