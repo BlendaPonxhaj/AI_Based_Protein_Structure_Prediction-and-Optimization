@@ -88,7 +88,7 @@ def main():
         parser.error("Invalid benchmark parameters")
 
     output = (
-        Path("results/python_simplified")
+        Path("results/python_anchored")
         / f"{args.seconds:g}s_{args.repeats}seeds_w{args.width}"
     )
     output.mkdir(parents=True, exist_ok=True)
@@ -146,7 +146,8 @@ def main():
         "contacts", "energy", "runtime_s", "peak_ram_mib", "bound_ratio",
         "reference_ratio", "nodes", "generated", "valid", "invalid", "pruned",
         "discarded", "symmetry", "complete", "local_attempts", "local_improvements",
-        "search_candidates", "search_reduction_pct", "time_to_best_s", "optimal"
+        "search_candidates", "search_reduction_pct", "time_to_best_s", "optimal",
+        "exchange_attempts", "exchange_accepted"
     ]
 
     summary = detailed.groupby(["cohort", "algorithm"])[metrics].mean()
