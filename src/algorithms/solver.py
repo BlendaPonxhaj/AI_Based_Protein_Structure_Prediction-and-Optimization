@@ -10,7 +10,7 @@ from src.minwalk_bound import minwalk_upper_bound
 from src.protein import Protein
 
 DIRECTIONS = ((1, 0), (0, 1), (-1, 0), (0, -1))
-METHODS = ("EXACT", "BEAM", "REMC", "HYBRID")
+METHODS = ("EXACT", "BEAM", "HYBRID")
 
 
 def neighbors(point):
@@ -107,42 +107,30 @@ def solve(
                 best
             ))
 
-    # Remaining contact capacities by index parity.
-    suffix = [[0, 0] for _ in range(n + 1)]
-
-    for i in range(n - 1, -1, -1):
-        suffix[i] = suffix[i + 1].copy()
-
-        if sequence[i] == "H":
-            suffix[i][i % 2] += (
-                3 if i in (0, n - 1) else 2
-            )
-
     root = ((0, 0), (1, 0))
-
-    root_h = frozenset(
-        root[i]
-        for i in range(2)
-        if sequence[i] == "H"
-    )
-
-    def extra_contacts(q, last, i, hydrophobic):
-        if sequence[i] == "P":
-            return 0
-
-        return sum(
-            p in hydrophobic
-            for p in neighbors(q)
-            if p != last
-        )
-
     timed_out = False
 
     # BRANCH AND BOUND
     def exact():
+        # Remaining contact capacities by parity.
+        suffix = [[0, 0] for _ in range(n + 1)]
+
+        for i in range(n - 1, -1, -1):
+            suffix[i] = suffix[i + 1].copy()
+
+            if sequence[i] == "H":
+                suffix[i][i % 2] += (
+                    3 if i in (0, n - 1) else 2
+                )
+
         path = list(root)
         occupied = set(root)
-        hydrophobic = set(root_h)
+
+        hydrophobic = {
+            root[i]
+            for i in range(2)
+            if sequence[i] == "H"
+        }
 
         def dfs(i, score, even, odd, turned):
             nonlocal timed_out
@@ -187,21 +175,22 @@ def solve(
                 around = neighbors(q)
 
                 adjacent = sum(
-                    p in hydrophobic
-                    for p in around
+                    p in hydrophobic for p in around
                 )
 
                 free = sum(
-                    p not in occupied
-                    for p in around
+                    p not in occupied for p in around
                 )
 
+                # Reject trapped partial structures.
                 if i < n - 1 and free == 0:
                     stats["pruned"] += 1
                     continue
 
-                gain = extra_contacts(
-                    q, path[-1], i, hydrophobic
+                # Exclude the covalent H-H bond.
+                gain = (
+                    adjacent - (path[-1] in hydrophobic)
+                    if sequence[i] == "H" else 0
                 )
 
                 moves.append((
@@ -214,7 +203,6 @@ def solve(
             )
 
             for gain, q, adjacent, free in moves:
-
                 is_h = sequence[i] == "H"
                 ne, no = even, odd
 
@@ -258,8 +246,7 @@ def solve(
         )
 
     # BEAM SEARCH
-    def beam(stop, reverse=False):
-
+    def beam(stop, reverse=False, width=beam_width):
         fold_sequence = (
             sequence[::-1] if reverse else sequence
         )
@@ -275,11 +262,9 @@ def solve(
         ]
 
         initial = None
-
         stats["search_candidates"] += 1
 
         for i in range(2, n):
-
             candidates = []
             is_h = fold_sequence[i] == "H"
 
@@ -289,11 +274,9 @@ def solve(
                     return initial
 
                 stats["nodes"] += 1
-
                 last = path[-1]
 
                 for q in neighbors(last):
-
                     stats["generated"] += 1
 
                     if q in occupied:
@@ -320,7 +303,6 @@ def solve(
                     new_score = score + gain
 
                     if i == n - 1:
-
                         stats["complete"] += 1
 
                         new_path = path + (q,)
@@ -344,7 +326,7 @@ def solve(
 
                         continue
 
-                    # Lazy State Copying.
+                    # Lazy state copying.
                     candidates.append((
                         path,
                         occupied,
@@ -356,6 +338,7 @@ def solve(
             if not candidates:
                 break
 
+            # Random tie-breaking between equal scores.
             rng.shuffle(candidates)
 
             candidates.sort(
@@ -364,9 +347,10 @@ def solve(
             )
 
             stats["discarded"] += max(
-                0, len(candidates) - beam_width
+                0, len(candidates) - width
             )
 
+            # Copy only retained candidates.
             states = [
                 (
                     path + (q,),
@@ -375,7 +359,7 @@ def solve(
                     score
                 )
                 for path, occupied, hydrophobic, q, score
-                in candidates[:beam_width]
+                in candidates[:width]
             ]
 
         return initial
@@ -383,80 +367,87 @@ def solve(
     # ALGORITHM SELECTION
     if upper > 0:
 
-        initial_states = []
-
         if algorithm == "EXACT":
-
             exact()
 
             stats["search_candidates"] = (
                 stats["valid"] + 1
             )
 
-        elif algorithm in ("BEAM", "HYBRID"):
+        elif algorithm == "BEAM":
 
-            # Initial Forward Beam.
-            initial = beam(deadline)
+            # Obtain an initial solution for large beam widths.
+            if beam_width > 300:
+                beam(
+                    start + 0.4 * seconds,
+                    width=100
+                )
+
+            if best < upper:
+                beam(deadline)
+
+        else:
+            # Reserve time for local improvement.
+            beam_deadline = start + 0.6 * seconds
+            anchor_deadline = start + 0.4 * seconds
+
+            initial_states = []
+
+            # Initial forward beam.
+            initial = beam(
+                beam_deadline,
+                width=min(beam_width, 300)
+            )
 
             if initial is not None:
                 initial_states.append(initial)
 
-            if algorithm == "HYBRID":
+            # Anchored bidirectional search.
+            if (
+                best < upper
+                and eligible(sequence)
+                and perf_counter() < anchor_deadline
+            ):
+                initial = anchored_search(
+                    sequence,
+                    beam_width,
+                    anchor_deadline,
+                    rng,
+                    stats,
+                    improve,
+                    upper
+                )
 
-                # Anchored Bidirectional Beam Search.
-                anchor_deadline = start + 0.4 * seconds
+                if initial is not None:
+                    initial_states.append(initial)
 
-                if (
-                    best < upper
-                    and eligible(sequence)
-                    and perf_counter() < anchor_deadline
-                ):
-                    initial = anchored_search(
-                        sequence,
-                        beam_width,
-                        anchor_deadline,
-                        rng,
-                        stats,
-                        improve,
-                        upper
-                    )
+            # Forward and reverse beam restarts.
+            for attempt in range(11):
 
-                    if initial is not None:
-                        initial_states.append(initial)
+                if best == upper or perf_counter() >= beam_deadline:
+                    break
 
-                # Extended Forward/Reverse Beam Restarts.
-                beam_deadline = start + 0.6 * seconds
+                initial = beam(
+                    beam_deadline,
+                    reverse=attempt % 2 == 0
+                )
 
-                for attempt in range(11):
+                if initial is not None:
+                    initial_states.append(initial)
 
-                    if (
-                        best == upper
-                        or perf_counter() >= beam_deadline
-                    ):
-                        break
-
-                    initial = beam(
-                        beam_deadline,
-                        reverse=attempt % 2 == 0
-                    )
-
-                    if initial is not None:
-                        initial_states.append(initial)
-
-        # Replica Exchange Monte Carlo.
-        if algorithm in ("REMC", "HYBRID") and best < upper:
-
-            replica_exchange(
-                sequence,
-                best_path,
-                best,
-                upper,
-                deadline,
-                rng,
-                stats,
-                improve,
-                initial_states
-            )
+            # Local improvement with REMC.
+            if best < upper and perf_counter() < deadline:
+                replica_exchange(
+                    sequence,
+                    best_path,
+                    best,
+                    upper,
+                    deadline,
+                    rng,
+                    stats,
+                    improve,
+                    initial_states
+                )
 
     optimal = (
         best == upper

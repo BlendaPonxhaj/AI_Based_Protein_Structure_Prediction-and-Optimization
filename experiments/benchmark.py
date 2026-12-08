@@ -19,12 +19,23 @@ def peak_ram_mib():
         return psutil.Process().memory_info().peak_wset / 1024**2
 
     import resource
+
     peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
-    return peak / (1024**2 if sys.platform == "darwin" else 1024)
+
+    return peak / (
+        1024**2 if sys.platform == "darwin" else 1024
+    )
 
 
 def worker(sequence, method, seconds, width, seed):
-    result = solve(sequence, method, float(seconds), int(width), int(seed))
+    result = solve(
+        sequence,
+        method,
+        float(seconds),
+        int(width),
+        int(seed)
+    )
+
     peak = peak_ram_mib()
     valid = is_valid(result.protein)
 
@@ -32,14 +43,17 @@ def worker(sequence, method, seconds, width, seed):
         raise RuntimeError("Invalid result")
 
     upper = minwalk_upper_bound(sequence)
+
     if not 0 <= result.contacts <= result.certified_upper <= upper:
         raise RuntimeError("Inconsistent bounds")
 
     stats = result.stats
+
     if stats["generated"] != stats["valid"] + stats["invalid"]:
         raise RuntimeError("Inconsistent candidate statistics")
 
     reduction = result.search_reduction_pct
+
     if reduction is not None and not 0 <= reduction <= 100:
         raise RuntimeError("Invalid search reduction percentage")
 
@@ -65,50 +79,79 @@ def build_cases():
     for name, n, reference, sequence in CASES:
         yield "literature", name, sequence, reference
 
-    # Synthetic sequences with different lengths and H densities.
+    # Synthetic benchmark sequences.
     rng = random.Random(2026)
+
     for n in (10, 20, 40, 80, 100, 200):
         for density in (30, 50, 70):
             h = round(n * density / 100)
+
             residues = list("H" * h + "P" * (n - h))
+
             rng.shuffle(residues)
-            yield "synthetic", f"N{n}_H{density}", "".join(residues), None
+
+            yield (
+                "synthetic",
+                f"N{n}_H{density}",
+                "".join(residues),
+                None
+            )
 
 
 def main():
     import pandas as pd
 
     parser = argparse.ArgumentParser()
+
     parser.add_argument("--seconds", type=float, default=2.0)
     parser.add_argument("--repeats", type=int, default=3)
     parser.add_argument("--width", type=int, default=100)
+
     args = parser.parse_args()
 
     if not 0 < args.seconds <= 60 or args.repeats < 1 or args.width < 1:
         parser.error("Invalid benchmark parameters")
 
     output = (
-        Path("results/python_anchored")
+        Path("results/final")
         / f"{args.seconds:g}s_{args.repeats}seeds_w{args.width}"
     )
+
     output.mkdir(parents=True, exist_ok=True)
 
     rows = []
     traces = []
+
     cases = list(build_cases())
+
     total_runs = len(cases) * len(METHODS) * args.repeats
     completed = 0
 
     for cohort, name, sequence, reference in cases:
+
         for seed in range(1, args.repeats + 1):
+
             methods = METHODS if seed % 2 else METHODS[::-1]
 
             for method in methods:
+
                 process = subprocess.run(
-                    [sys.executable, "-m", "experiments.benchmark", "--worker",
-                     sequence, method, str(args.seconds), str(args.width), str(seed)],
-                    capture_output=True, text=True, check=True
+                    [
+                        sys.executable,
+                        "-m",
+                        "experiments.benchmark",
+                        "--worker",
+                        sequence,
+                        method,
+                        str(args.seconds),
+                        str(args.width),
+                        str(seed)
+                    ],
+                    capture_output=True,
+                    text=True,
+                    check=True
                 )
+
                 result = json.loads(process.stdout)
                 convergence = result.pop("convergence")
 
@@ -126,40 +169,96 @@ def main():
                 }
 
                 rows.append({
-                    **info, **result,
-                    "reference_ratio": result["contacts"] / reference if reference else None
+                    **info,
+                    **result,
+                    "reference_ratio": (
+                        result["contacts"] / reference
+                        if reference else None
+                    )
                 })
+
                 traces.extend(
-                    {**info, "seconds": t, "contacts": c, "energy": -c}
+                    {
+                        **info,
+                        "seconds": t,
+                        "contacts": c,
+                        "energy": -c
+                    }
                     for t, c in convergence
                 )
 
                 completed += 1
-                print(f"[{completed}/{total_runs}]", name, seed, method,
-                      "contacts =", result["contacts"], flush=True)
 
-        pd.DataFrame(rows).to_csv(output / "detailed.csv", index=False)
-        pd.DataFrame(traces).to_csv(output / "convergence.csv", index=False)
+                print(
+                    f"[{completed}/{total_runs}]",
+                    name,
+                    seed,
+                    method,
+                    "contacts =",
+                    result["contacts"],
+                    flush=True
+                )
+
+        pd.DataFrame(rows).to_csv(
+            output / "detailed.csv",
+            index=False
+        )
+
+        pd.DataFrame(traces).to_csv(
+            output / "convergence.csv",
+            index=False
+        )
 
     detailed = pd.DataFrame(rows)
+
     metrics = [
-        "contacts", "energy", "runtime_s", "peak_ram_mib", "bound_ratio",
-        "reference_ratio", "nodes", "generated", "valid", "invalid", "pruned",
-        "discarded", "symmetry", "complete", "local_attempts", "local_improvements",
-        "search_candidates", "search_reduction_pct", "time_to_best_s", "optimal",
-        "exchange_attempts", "exchange_accepted"
+        "contacts",
+        "energy",
+        "runtime_s",
+        "peak_ram_mib",
+        "bound_ratio",
+        "reference_ratio",
+        "nodes",
+        "generated",
+        "valid",
+        "invalid",
+        "pruned",
+        "discarded",
+        "symmetry",
+        "complete",
+        "local_attempts",
+        "local_improvements",
+        "search_candidates",
+        "search_reduction_pct",
+        "time_to_best_s",
+        "optimal",
+        "exchange_attempts",
+        "exchange_accepted"
     ]
 
-    summary = detailed.groupby(["cohort", "algorithm"])[metrics].mean()
-    by_length = detailed.groupby(["cohort", "length", "algorithm"])[metrics].mean()
+    summary = detailed.groupby(
+        ["cohort", "algorithm"]
+    )[metrics].mean()
+
+    by_length = detailed.groupby(
+        ["cohort", "length", "algorithm"]
+    )[metrics].mean()
+
     summary.to_csv(output / "summary.csv")
     by_length.to_csv(output / "by_length.csv")
 
     print("\nBENCHMARK SUMMARY\n")
+
     print(summary[[
-        "contacts", "runtime_s", "peak_ram_mib", "bound_ratio",
-        "search_reduction_pct", "time_to_best_s"
+        "contacts",
+        "runtime_s",
+        "peak_ram_mib",
+        "bound_ratio",
+        "reference_ratio",
+        "search_reduction_pct",
+        "time_to_best_s"
     ]].to_string())
+
     print("\nTotal executions:", completed)
     print("Saved:", output)
 

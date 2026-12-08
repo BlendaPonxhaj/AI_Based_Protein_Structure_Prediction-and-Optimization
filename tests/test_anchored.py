@@ -4,6 +4,7 @@ from time import perf_counter
 
 from experiments.benchmark_literature import CASES
 from src.algorithms.anchored import anchor_beam, eligible
+from src.algorithms.solver import solve
 from src.energy import energy
 from src.minwalk_bound import minwalk_upper_bound
 from src.protein import Protein, is_valid
@@ -33,7 +34,6 @@ def test_anchored_structure():
         sequence,
         width=100,
         endpoint=(1, 0),
-        style=0,
         deadline=perf_counter() + 5,
         rng=Random(1),
         stats=stats
@@ -55,8 +55,6 @@ def test_anchored_structure():
 
 
 def test_anchored_hybrid():
-    from src.algorithms.solver import solve
-
     sequence = CASES[7][3]
 
     result = solve(

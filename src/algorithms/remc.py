@@ -9,14 +9,6 @@ TEMPERATURES = tuple(
 
 SWEEP_SIZE = 16
 
-PULL_PROBABILITY = 0.72
-PIVOT_PROBABILITY = 0.16
-
-DIRECTIONS = (
-    (1, 0), (-1, 0),
-    (0, 1), (0, -1)
-)
-
 
 def adjacent(a, b):
     return (
@@ -27,7 +19,7 @@ def adjacent(a, b):
 
 
 def count_contacts(path, h_indices, hh_bonds):
-    # Reject overlapping or disconnected structures.
+    # Reject invalid structures.
     if (
         len(set(path)) != len(path)
         or not all(
@@ -41,7 +33,7 @@ def count_contacts(path, h_indices, hh_bonds):
         path[i] for i in h_indices
     }
 
-    # Count each adjacent H-H pair only once.
+    # Count each adjacent H-H pair once.
     return sum(
         ((x + 1, y) in hydrophobic)
         + ((x, y + 1) in hydrophobic)
@@ -70,74 +62,6 @@ def pivot_move(path, rng):
         candidate.append((x + dx, y + dy))
 
     return tuple(candidate)
-
-
-def pull_move(path, rng):
-    reverse = rng.choice((False, True))
-
-    if reverse:
-        path = path[::-1]
-
-    i = rng.randrange(len(path) - 1)
-
-    x, y = path[i]
-    ax, ay = path[i + 1]
-
-    side = rng.choice((-1, 1))
-
-    dx = -side * (ay - y)
-    dy = side * (ax - x)
-
-    target = (ax + dx, ay + dy)
-    corner = (x + dx, y + dy)
-
-    occupied = set(path)
-
-    if target in occupied:
-        return None
-
-    if (
-        i > 0
-        and corner in occupied
-        and corner != path[i - 1]
-    ):
-        return None
-
-    candidate = list(path)
-    candidate[i] = target
-
-    if i > 0 and corner != path[i - 1]:
-        candidate[i - 1] = corner
-
-        for j in range(i - 2, -1, -1):
-            if adjacent(path[j], candidate[j + 1]):
-                break
-
-            candidate[j] = path[j + 2]
-
-    if reverse:
-        candidate.reverse()
-
-    return tuple(candidate)
-
-
-def end_move(path, rng):
-    reverse = rng.choice((False, True))
-
-    if reverse:
-        path = path[::-1]
-
-    x, y = path[1]
-    dx, dy = rng.choice(DIRECTIONS)
-
-    target = (x + dx, y + dy)
-
-    if target in path:
-        return None
-
-    candidate = (target,) + path[1:]
-
-    return candidate[::-1] if reverse else candidate
 
 
 def accept(log_ratio, rng):
@@ -195,23 +119,10 @@ def replica_exchange(
                     return
 
                 current, score = replicas[i]
-                move = rng.random()
-
-                if move < PULL_PROBABILITY:
-                    candidate = pull_move(current, rng)
-
-                elif move < PULL_PROBABILITY + PIVOT_PROBABILITY:
-                    candidate = pivot_move(current, rng)
-
-                else:
-                    candidate = end_move(current, rng)
+                candidate = pivot_move(current, rng)
 
                 stats["local_attempts"] += 1
                 stats["generated"] += 1
-
-                if candidate is None:
-                    stats["invalid"] += 1
-                    continue
 
                 value = count_contacts(
                     candidate,
@@ -239,7 +150,7 @@ def replica_exchange(
                         if best == upper:
                             return
 
-        # Replica exchanges.
+        # Exchange neighboring replicas.
         for i in range(len(replicas) - 1):
 
             if perf_counter() >= deadline:

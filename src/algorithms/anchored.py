@@ -14,7 +14,7 @@ def eligible(sequence):
 
 
 def anchor_beam(
-    sequence, width, endpoint, style,
+    sequence, width, endpoint,
     deadline, rng, stats
 ):
     n = len(sequence)
@@ -55,13 +55,8 @@ def anchor_beam(
 
     for depth in range(2, n):
 
-        # Bidirectional construction styles.
-        if style == 0:
-            left = depth % 2 == 0
-        elif style == 1:
-            left = depth % 4 < 2
-        else:
-            left = depth < n // 2 or depth % 2 == 0
+        # Alternate between the two ends.
+        left = depth % 2 == 0
 
         idx = lo + 1 if left else hi - 1
         remaining = hi - idx if left else idx - lo
@@ -165,7 +160,6 @@ def anchor_beam(
                     if count else 0.0
                 )
 
-                # Original Anchored Beam ranking from main.
                 rank = (
                     value
                     - 0.2 * rg
@@ -192,7 +186,7 @@ def anchor_beam(
 
         states = []
 
-        # Lazy State Copying.
+        # Copy only retained candidates.
         for _, state, q, value, nx, ny, ns in candidates[:width]:
 
             prefix, suffix, occupied, hydrophobic, *_ = state
@@ -248,7 +242,6 @@ def anchored_search(
             sequence,
             width,
             endpoints[attempt % len(endpoints)],
-            (attempt // len(endpoints)) % 3,
             deadline,
             rng,
             stats

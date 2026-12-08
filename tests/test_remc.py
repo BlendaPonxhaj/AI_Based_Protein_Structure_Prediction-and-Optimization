@@ -1,8 +1,18 @@
 
 from random import Random
+from time import perf_counter
 
-from src.algorithms.remc import accept, pivot_move, pull_move
-from src.algorithms.solver import solve
+import pytest
+
+from src.algorithms.remc import (
+    accept,
+    count_contacts,
+    pivot_move,
+    replica_exchange
+)
+from src.algorithms.solver import METHODS, solve
+from src.energy import energy
+from src.protein import Protein, is_valid
 
 
 def test_pivot_preserves_connectivity():
@@ -29,45 +39,74 @@ def test_metropolis_acceptance():
 
 
 def test_remc_statistics():
-    result = solve(
-        "HPHPPHHPHPPHPHHPPHPH",
-        "REMC",
-        seconds=0.1
+    sequence = "HPHPPHHPHPPHPHHPPHPH"
+    path = tuple((i, 0) for i in range(len(sequence)))
+
+    stats = dict.fromkeys((
+        "local_attempts",
+        "generated",
+        "invalid",
+        "valid",
+        "local_improvements",
+        "exchange_attempts",
+        "exchange_accepted"
+    ), 0)
+
+    improvements = []
+
+    replica_exchange(
+        sequence,
+        path,
+        0,
+        len(sequence),
+        perf_counter() + 0.1,
+        Random(42),
+        stats,
+        lambda p, c: improvements.append((p, c))
     )
 
-    stats = result.stats
+    assert stats["local_attempts"] > 0
 
-    assert result.search_reduction_pct is None
-    assert stats["search_candidates"] == 0
     assert stats["generated"] == stats["local_attempts"]
+
+    assert stats["generated"] == (
+        stats["valid"] + stats["invalid"]
+    )
 
     assert (
         0 <= stats["exchange_accepted"]
         <= stats["exchange_attempts"]
     )
 
-def test_pull_preserves_validity():
-    rng = Random(42)
-    path = tuple((i, 0) for i in range(30))
+    for path, contacts in improvements:
+        protein = Protein(sequence, path)
 
-    successful_moves = 0
+        assert is_valid(protein)
+        assert -energy(protein) == contacts
 
-    for _ in range(1000):
-        candidate = pull_move(path, rng)
 
-        if candidate is None:
-            continue
+def test_optimized_contacts():
+    path = ((0, 0), (1, 0), (1, 1), (0, 1))
 
-        assert candidate != path
-        assert len(candidate) == len(path)
-        assert len(set(candidate)) == len(candidate)
+    assert count_contacts(
+        path, (0, 1, 2, 3), 3
+    ) == 1
 
-        assert all(
-            abs(a[0] - b[0]) + abs(a[1] - b[1]) == 1
-            for a, b in zip(candidate, candidate[1:])
-        )
+    assert count_contacts(
+        ((0, 0), (1, 0), (0, 0)),
+        (0, 1, 2),
+        2
+    ) is None
 
-        path = candidate
-        successful_moves += 1
+    assert count_contacts(
+        ((0, 0), (2, 0), (3, 0)),
+        (0, 1, 2),
+        2
+    ) is None
 
-    assert successful_moves > 0
+
+def test_only_three_methods():
+    assert METHODS == ("EXACT", "BEAM", "HYBRID")
+
+    with pytest.raises(ValueError, match="Unknown algorithm"):
+        solve("HHHH", "REMC")
