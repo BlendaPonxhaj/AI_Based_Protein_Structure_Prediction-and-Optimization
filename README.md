@@ -53,11 +53,14 @@ A valid protein structure must satisfy:
 The energy of a protein conformation is defined as:
 
 $$
-E(S)=-C_{HH}(S)
+E(S) = -ε · C_HH(S)
 $$
 
-where $C_{HH}(S)$ represents the number of non-consecutive
-adjacent hydrophobic contacts.
+- C_HH(S): number of non-consecutive hydrophobic contacts.
+- ε: configurable positive interaction strength (default: 1.0).
+
+The interaction strength scales the reported energy without
+changing the optimization objective or normalized search dynamics.
 
 Minimizing energy is equivalent to maximizing H-H contacts.
 
