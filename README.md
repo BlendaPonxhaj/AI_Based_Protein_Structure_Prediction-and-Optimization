@@ -3,7 +3,7 @@
 
 **Author:** Blenda Ponxhaj  
 **University:** University of Prishtina – FIEK  
-**Course:** Analysis of Algorithms
+**Course:** Design and Analysis of Algorithms
 
 ## Project Overview
 
