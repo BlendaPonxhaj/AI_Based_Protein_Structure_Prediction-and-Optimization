@@ -391,33 +391,23 @@ by MINWALK rather than the complete MINWALK algorithm.
 
 ```mermaid
 flowchart TD
-    A[Protein Sequence] --> B[HP Representation]
-    B --> C[Calculate Contact Upper Bound]
-
-    C --> D[Branch and Bound]
-    C --> E[Beam Search]
-    C --> F[Hybrid Optimization]
-
-    F --> G[Beam Search Construction]
-    G --> H[Pivot Local Search]
-
-    D --> I[Best Valid Structure]
-    E --> I
-    H --> I
-
-    I --> J[Energy and Validity Evaluation]
-    J --> K[Performance Comparison]
-    K --> L[Visualization and Experimental Analysis]
+    A[Protein Sequence] --> B[HP Model + Upper Bound]
+    B --> C[Branch and Bound]
+    B --> D[Beam Search]
+    B --> E[Hybrid: Beam + Pivot Local Search]
+    C --> F[Result Comparison]
+    D --> F
+    E --> F
 ```
 
-Each algorithm operates within the same computational
-representation, energy model and configurable
+All three algorithms operate within the same protein
+representation, energy function and configurable
 execution budget.
 
-This provides a common framework for comparing
-different optimization strategies.
+The hybrid approach combines constructive Beam Search
+with Pivot Local Search to further improve complete
+protein conformations.
 
----
 
 ## 9. Branch and Bound
 
@@ -689,25 +679,6 @@ complete protein conformation.
 
 The refinement phase attempts to improve that
 conformation through valid structural transformations.
-
-```mermaid
-flowchart TD
-    A[Protein Sequence] --> B[Beam Search]
-    B --> C[Best Complete Conformation]
-    C --> D[Select Random Pivot]
-    D --> E[Rotate Protein Segment]
-    E --> F{Valid Structure?}
-    F -->|No| D
-    F -->|Yes| G[Evaluate Contact Score]
-    G --> H{Equal or Better Score?}
-    H -->|Yes| I[Accept Candidate]
-    H -->|No| J[Retain Current Structure]
-    I --> K[Update Global Best]
-    J --> L{Stopping Condition?}
-    K --> L
-    L -->|No| D
-    L -->|Yes| M[Return Best Structure]
-```
 
 ### 11.2. Constructive Phase
 
@@ -1664,73 +1635,6 @@ print("Search statistics:", result.stats)
 
 The solver internally uses normalized energy
 with interaction strength equal to one.
-
----
-
-## 23. Project Structure
-
-```text
-ProteinStructureOptimization/
-│
-├── src/
-│   ├── __init__.py
-│   ├── protein.py
-│   ├── energy.py
-│   ├── minwalk_bound.py
-│   │
-│   └── algorithms/
-│       ├── __init__.py
-│       └── solver.py
-│
-├── experiments/
-│   ├── __init__.py
-│   ├── benchmark.py
-│   └── benchmark_literature.py
-│
-├── tests/
-│   ├── test_algorithms.py
-│   ├── test_bounds.py
-│   ├── test_energy.py
-│   └── test_protein.py
-│
-├── results/
-│   ├── python_final/
-│   │   └── 2s_3seeds_w100/
-│   │
-│   └── python_simplified/
-│       └── 2s_3seeds_w100/
-│           ├── detailed.csv
-│           ├── summary.csv
-│           ├── by_length.csv
-│           └── convergence.csv
-│
-├── docs/
-│   └── Protein2D.pdf
-│
-├── app.py
-├── requirements.txt
-├── .gitignore
-└── README.md
-```
-
-### Component Responsibilities
-
-| Component | Responsibility |
-|-----------|----------------|
-| protein.py | Protein representation, conversion and validation |
-| energy.py | Independent energy and contact evaluation |
-| minwalk_bound.py | Mathematical contact upper bounds |
-| solver.py | Exact, heuristic and hybrid optimization |
-| benchmark.py | Experimental execution and measurements |
-| benchmark_literature.py | Literature reference sequences |
-| app.py | Interactive execution and visualization |
-| tests/ | Automated correctness verification |
-| results/ | Recorded experimental measurements |
-| docs/ | Academic documentation |
-
-The implementation is intentionally organized
-around a small number of components to maintain
-clarity and separation of responsibilities.
 
 ---
 
