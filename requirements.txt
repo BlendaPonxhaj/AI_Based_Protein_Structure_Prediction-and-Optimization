@@ -4,3 +4,5 @@ streamlit
 psutil
 graphviz
 pytest
+numpy
+numba

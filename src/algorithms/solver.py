@@ -5,9 +5,9 @@ from random import Random
 from time import perf_counter
 
 from src.algorithms.anchored import anchored_search, eligible
-from src.algorithms.remc import replica_exchange
 from src.minwalk_bound import minwalk_upper_bound
 from src.protein import Protein
+
 
 DIRECTIONS = ((1, 0), (0, 1), (-1, 0), (0, -1))
 METHODS = ("EXACT", "BEAM", "HYBRID")
@@ -67,8 +67,18 @@ def solve(
     if not isfinite(seconds) or seconds <= 0 or beam_width < 1:
         raise ValueError("Invalid time budget or beam width")
 
+    # Compile the Numba engine before starting the search timer.
+    if algorithm == "HYBRID":
+        from src.algorithms.remc_numba import (
+            replica_exchange,
+            warm_up
+        )
+
+        warm_up()
+
     start = perf_counter()
     deadline = start + seconds
+
     n = len(sequence)
     rng = Random(seed)
 
@@ -111,6 +121,7 @@ def solve(
     timed_out = False
 
     # BRANCH AND BOUND
+
     def exact():
         # Remaining contact capacities by parity.
         suffix = [[0, 0] for _ in range(n + 1)]
@@ -246,6 +257,7 @@ def solve(
         )
 
     # BEAM SEARCH
+
     def beam(stop, reverse=False, width=beam_width):
         fold_sequence = (
             sequence[::-1] if reverse else sequence
@@ -365,6 +377,7 @@ def solve(
         return initial
 
     # ALGORITHM SELECTION
+
     if upper > 0:
 
         if algorithm == "EXACT":
@@ -435,7 +448,7 @@ def solve(
                 if initial is not None:
                     initial_states.append(initial)
 
-            # Local improvement with REMC.
+            # Numba-accelerated REMC.
             if best < upper and perf_counter() < deadline:
                 replica_exchange(
                     sequence,
